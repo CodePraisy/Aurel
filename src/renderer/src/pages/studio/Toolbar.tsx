@@ -1,11 +1,18 @@
 import { Undo2, Redo2, Plus, Minus, ListPlus, ListX, Copy, ClipboardPaste, Layers, Waves, ArrowUpDown } from 'lucide-react'
-import type { Dynamic, Project } from '@shared/types'
+import type { BendType, Dynamic, Project, Technique } from '@shared/types'
 import { PPQ } from '@shared/types'
 import { useProject } from '@/store/project'
 import { Select } from '@/components/menu'
 import { cx, Popover, MenuItem } from '@/components/ui'
 import { isFretted, WHOLE } from '@/music/theory'
 import { CHORD_SHORTCUT } from './shortcuts'
+import { CapoControl } from './Capo'
+
+const BENDS: { value: BendType; label: string }[] = [
+  { value: 'bend', label: 'Bend' }, { value: 'bendRelease', label: 'Bend, release' }, { value: 'prebend', label: 'Pre-bend' },
+  { value: 'prebendRelease', label: 'Pre-bend, release' }, { value: 'release', label: 'Release' }
+]
+const MORE: [Technique, string][] = [['tap', 'Tap'], ['tremolo', 'Tremolo picking'], ['trill', 'Trill'], ['slideIn', 'Slide in from below'], ['slideOut', 'Slide out downwards']]
 
 function NoteGlyph({ base, rest }: { base: number; rest?: boolean }) {
   const flags = base <= PPQ / 2 ? Math.round(Math.log2(PPQ / base)) : 0
@@ -61,11 +68,26 @@ export default function Toolbar({ project, onEditArpeggio, onTranspose }: { proj
       {fretted && (
         <>
           {sep}
-          {([['bend', 'Bend', 'b'], ['slide', 'Slide to next', '/'], ['hammer', 'Hammer-on / pull-off to next', 'h'], ['palmMute', 'Palm mute', 'P.M.'], ['harmonic', 'Natural harmonic', '◇'], ['vibrato', 'Vibrato', '∿']] as const).map(([k, title, label]) => (
+          <Popover width={250} trigger={(t) => <button className={cx('btn-ghost !h-8 !px-2 whitespace-nowrap !text-[12px]', !!part.capo && '!text-accent')} title="Capo" onClick={t}>Capo{part.capo ? ` ${part.capo}` : ''}</button>}>
+            {() => <CapoControl part={part} />}
+          </Popover>
+          {([['bend', 'Bend', 'b'], ['slide', 'Slide to next (S)', '/'], ['hammer', 'Hammer-on / pull-off to next (H)', 'h'], ['palmMute', 'Palm mute (P)', 'P.M.'], ['letRing', 'Let ring (R)', 'ring'], ['harmonic', 'Natural harmonic', '◇'], ['vibrato', 'Vibrato (V)', '∿']] as const).map(([k, title, label]) => (
             <Btn key={k} on={!!ev?.tech?.includes(k)} title={title} disabled={!noteSel} onClick={() => st.toggleTech(k)}><span className="text-[12px] font-semibold">{label}</span></Btn>
           ))}
+          <Btn on={noteSel && ev.notes.every((n) => n.dead)} title="Dead note (X)" disabled={!noteSel} onClick={() => st.toggleHead('dead')}><span className="text-[14px] font-bold">×</span></Btn>
+          <Btn on={noteSel && ev.notes.every((n) => n.ghost)} title="Ghost note" disabled={!noteSel} onClick={() => st.toggleHead('ghost')}><span className="text-[12px] font-semibold">( )</span></Btn>
+          <Popover width={210} trigger={(t) => <button className={cx('btn-ghost !h-8 !px-2 !text-[12px]', noteSel && (!!ev.pick || MORE.some(([k]) => ev.tech?.includes(k))) && '!text-accent')} title="More guitar markings" disabled={!noteSel} onClick={t}>More</button>}>
+            {() => <>
+              {MORE.map(([k, label]) => <MenuItem key={k} hint={ev?.tech?.includes(k) ? '✓' : ''} onClick={() => st.toggleTech(k)}>{label}</MenuItem>)}
+              <div className="h-px bg-line my-1" />
+              {(['down', 'up'] as const).map((d) => <MenuItem key={d} hint={ev?.pick === d ? '✓' : ''} onClick={() => st.patchSel((e) => { e.pick = e.pick === d ? undefined : d })}>{d === 'down' ? 'Pick down' : 'Pick up'}</MenuItem>)}
+            </>}
+          </Popover>
           {ev?.tech?.includes('bend') && (
-            <Select className="ml-1 [&_.field]:!h-7" width={84} value={ev.bend ?? 2} onChange={(v) => st.edit((s) => { const p = s.parts.find((x) => x.id === part!.id)!; for (const m of p.measures) for (const x of m.events) if (x.id === ev.id) x.bend = v })} options={[{ value: 1, label: '½' }, { value: 2, label: 'Full' }, { value: 3, label: '1½' }, { value: 4, label: '2' }]} />
+            <Select className="ml-1 [&_.field]:!h-7" width={150} value={ev.bendType ?? 'bend'} onChange={(v) => st.patchSel((e) => { e.bendType = v === 'bend' ? undefined : v })} options={BENDS} />
+          )}
+          {ev?.tech?.includes('bend') && (
+            <Select className="ml-1 [&_.field]:!h-7" width={84} value={ev.bend ?? 2} onChange={(v) => st.patchSel((e) => { e.bend = v })} options={[{ value: 1, label: '½' }, { value: 2, label: 'Full' }, { value: 3, label: '1½' }, { value: 4, label: '2' }]} />
           )}
         </>
       )}

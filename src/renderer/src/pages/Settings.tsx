@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Palette, Volume2, Cpu, Download, Upload, Keyboard, Info, RefreshCw, Check, Loader2, Speaker, PenLine, Music, Scale, Plug, KeyboardMusic, SlidersHorizontal, AudioLines } from 'lucide-react'
-import { packFor, SOUND_PACKS, type PackStatus } from '@shared/sounds'
+import { OLD_PACKS, packFor, SOUND_PACKS, type PackStatus } from '@shared/sounds'
 import type { Settings, UpdateInfo } from '@shared/types'
 import { MusicMark } from '@/components/MusicScene'
 import { useApp } from '@/store/app'
@@ -49,7 +49,7 @@ function SoundsSection() {
   const { jobs, track } = useApp()
   const [packs, setPacks] = useState<PackStatus[]>([])
   const busy = Object.values(jobs).some((j) => (j.kind === 'sounds' || j.kind === 'tools') && !j.done)
-  useEffect(() => { void api.sounds.status().then(setPacks) }, [busy])
+  useEffect(() => { void api.sounds.status().then((all) => setPacks(all.filter((p) => SOUND_PACKS.some((x) => x.id === p.id)))) }, [busy])
   const missing = packs.filter((p) => !p.ready)
   const dl = async (ids: string[]) => { const { jobId } = await api.sounds.download(ids); track(jobId, 'Downloading instrument sounds') }
   return (
@@ -58,7 +58,7 @@ function SoundsSection() {
       <p className="text-muted mb-2 leading-relaxed">Every part plays one of these. All of them are stored on this computer and work offline.</p>
       <CustomSounds />
       <h3 data-setting="builtinSounds" className="setting-row font-display text-[19px] mt-8 mb-1">Built-in instruments</h3>
-      <p className="text-muted text-[12.5px] mb-3 leading-relaxed">Recorded instruments from the Salamander Grand Piano and the MusyngKite General MIDI set.</p>
+      <p className="text-muted text-[12.5px] mb-3 leading-relaxed">The electric guitar, bass and drums are real instruments, recorded note by note and played through Aurel’s own amps. The piano is the Salamander Grand, and the rest come from the MusyngKite General MIDI set.</p>
       <div className="flex gap-2 mb-3">
         <button className="btn-primary" disabled={busy || !missing.length} onClick={() => dl(missing.map((p) => p.id))}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} {missing.length ? `Download ${missing.length} missing` : 'All sounds installed'}</button>
       </div>
@@ -251,7 +251,7 @@ export default function SettingsPage({ section }: { section?: string }) {
               </div>
               <h3 className="font-display text-[17px] mt-6 mb-2">Credits</h3>
               <div className="card divide-y divide-line text-[12.5px]">
-                {[...new Set(SOUND_PACKS.map((p) => p.credit))].map((c) => <div key={c} className="px-4 py-2.5 text-muted">{c}</div>)}
+                {[...new Set([...SOUND_PACKS, ...OLD_PACKS].map((p) => p.credit))].map((c) => <div key={c} className="px-4 py-2.5 text-muted">{c}</div>)}
                 <div className="px-4 py-2.5 text-muted">Demucs (MIT) by Meta AI · Basic Pitch (Apache 2.0) by Spotify · Whisper (MIT) by OpenAI · Transkun (MIT) by Yujia Yan and Zhiyao Duan · Beat This! (MIT) by CP JKU, ONNX export by danigb · CREPE / torchcrepe (MIT) · ADTOF (CC BY-NC-SA 4.0) by Mickaël Zehren et al., PyTorch port by Xavier Riley · librosa (ISC) · VexFlow (MIT) · alphaTab (MPL 2.0, source at github.com/CoderLine/alphaTab) · FFmpeg (GPL) · yt-dlp (Unlicense) · Deno (MIT) · uv (MIT)</div>
               </div>
             </>

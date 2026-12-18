@@ -15,14 +15,16 @@ export async function importScoreFile(name: string, data: ArrayBuffer): Promise<
     const title = name.replace(SCORE_FILE, '')
     let score: Score
     let warnings: string[] = []
+    let mode = settings?.defaultView ?? 'both'
     if (/\.midi?$/i.test(name)) score = midiToScore(data, title)
     else {
       // the parser is large, so it is loaded the first time it is needed
       const { tabToScore } = await import('@/music/guitarpro')
       ;({ score, warnings } = tabToScore(new Uint8Array(data), title))
+      if (/\.gp[345x]?$/i.test(name)) mode = 'tab'
     }
     const project = newProject(score, 'composition')
-    project.view = { ...project.view!, mode: settings?.defaultView ?? 'both' }
+    project.view = { ...project.view!, mode }
     await api.project.create(project)
     await refreshLibrary()
     go({ name: 'studio', projectId: project.id })

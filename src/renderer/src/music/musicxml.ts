@@ -81,6 +81,8 @@ export function scoreToMusicXml(score: Score, o: RangeOpts = {}): string {
         }
         lines.push(`<attributes><divisions>${PPQ}</divisions><key><fifths>${p.kind === 'drums' ? 0 : score.keyFifths}</fifths></key><time><beats>${score.timeSig.num}</beats><beat-type>${score.timeSig.den}</beat-type></time>${clefXml(p)}${staffDetails}</attributes>`)
       }
+      const section = i === 0 ? score.sections?.find((s) => s.measure === mi) : undefined
+      if (section) lines.push(`<direction placement="above"><direction-type><rehearsal>${esc(section.name)}</rehearsal></direction-type></direction>`)
       const bpm = mi === from ? (score.tempoChanges ?? []).filter((c) => c.measure <= mi).pop()?.bpm ?? score.tempo : score.tempoChanges?.find((c) => c.measure === mi)?.bpm
       if (bpm && i === 0) lines.push(`<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>`)
       const wholeRest = m.events.length === 1 && !!m.events[0].rest && m.events[0].dur === mt
@@ -88,6 +90,8 @@ export function scoreToMusicXml(score: Score, o: RangeOpts = {}): string {
       for (const e of m.events) {
         for (const c of chords) if (c.tick >= e.start && c.tick < e.start + e.dur) lines.push(harmonyXml(c.name, c.tick - e.start))
         if (e.dynamic) lines.push(`<direction placement="below"><direction-type><dynamics><${e.dynamic}/></dynamics></direction-type></direction>`)
+        if (e.text) lines.push(`<direction placement="above"><direction-type><words>${esc(e.text)}</words></direction-type></direction>`)
+        if (e.tech?.includes('letRing')) lines.push('<direction placement="above"><direction-type><words>let ring</words></direction-type></direction>')
         if (e.tech?.includes('palmMute')) lines.push('<direction placement="above"><direction-type><words>P.M.</words></direction-type></direction>')
         const stops = pendingStops
         pendingStops = []
@@ -99,6 +103,13 @@ export function scoreToMusicXml(score: Score, o: RangeOpts = {}): string {
   })
   lines.push('</score-partwise>')
   return lines.join('\n')
+}
+
+function bendXml(e: NoteEvent): string[] {
+  const up = e.bend ?? 2, type = e.bendType ?? 'bend'
+  const bend = (alter: number, kind = '') => `<bend><bend-alter>${alter}</bend-alter>${kind}</bend>`
+  const first = type === 'bend' || type === 'bendRelease' ? bend(up) : bend(up, '<pre-bend/>')
+  return type === 'bend' || type === 'prebend' ? [first] : [first, bend(-up, '<release/>')]
 }
 
 function eventXml(p: Part, e: NoteEvent, wholeRest: boolean, tab: ({ string: number; fret: number } | null)[] | undefined, stops: string[], queueStop: (s: string) => void, pid: string, fifths: number): string[] {
@@ -125,6 +136,8 @@ function eventXml(p: Part, e: NoteEvent, wholeRest: boolean, tab: ({ string: num
     const notations: string[] = []
     const technical: string[] = []
     if (e.tie) notations.push('<tied type="start"/>')
+    if (n.dead && p.kind !== 'drums') extra = '<notehead>x</notehead>'
+    else if (n.ghost && !extra.includes('notehead')) extra += '<notehead parentheses="yes">normal</notehead>'
     const arts = (e.art ?? []).filter((a) => a !== 'fermata').map((a) => (a === 'marcato' ? '<strong-accent/>' : `<${a}/>`))
     if (arts.length) notations.push(`<articulations>${arts.join('')}</articulations>`)
     if (e.art?.includes('fermata')) notations.push('<fermata/>')
@@ -138,12 +151,14 @@ function eventXml(p: Part, e: NoteEvent, wholeRest: boolean, tab: ({ string: num
       if (e.tech?.includes('hammer')) { technical.push('<hammer-on type="start">H</hammer-on>'); queueStop('<hammer-on type="stop"/>') }
       if (e.tech?.includes('slide')) { notations.push('<slide type="start" line-type="solid"/>'); queueStop('<slide type="stop"/>') }
     }
-    if (e.tech?.includes('bend')) technical.push(`<bend><bend-alter>${e.bend ?? 2}</bend-alter></bend>`)
+    if (e.tech?.includes('bend')) technical.push(...bendXml(e))
+    if (k === 0 && e.pick) technical.push(`<${e.pick}-bow/>`)
+    if (k === 0 && e.tech?.includes('tap')) technical.push('<tap/>')
     if (e.tech?.includes('harmonic')) technical.push('<harmonic><natural/></harmonic>')
     if (e.tech?.includes('vibrato')) technical.push('<other-technical>vibrato</other-technical>')
     if (technical.length) notations.push(`<technical>${technical.join('')}</technical>`)
-    const instrument = extra.replace('<notehead>x</notehead>', '')
-    const notehead = extra.includes('notehead') ? '<notehead>x</notehead>' : ''
+    const notehead = extra.match(/<notehead.*<\/notehead>/)?.[0] ?? ''
+    const instrument = extra.replace(notehead, '')
     out.push(`<note>${chord}${pitchXml}<duration>${e.dur}</duration>${e.tie ? '<tie type="start"/>' : ''}${instrument}<voice>1</voice>${type}${notehead}${notations.length ? `<notations>${notations.join('')}</notations>` : ''}</note>`)
   })
   return out

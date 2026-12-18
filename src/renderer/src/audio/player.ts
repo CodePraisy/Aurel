@@ -3,10 +3,11 @@ import type { Listen, Part, Project, VstInstrumentPreset } from '@shared/types'
 import { PPQ } from '@shared/types'
 import { flattenPart, tempoMap, scoreEndTick, type PlayNote, type TempoMap } from '@/music/score'
 import { beatTicks, measureTicks } from '@/music/theory'
+import { voiceNotes } from './voicing'
 import { playNote, partInsert, click, warmup, DEFAULT_SOUND, SOUNDS, type SoundId, type Voice, type NoteOpts } from './synth'
 import { api } from '@/lib/api'
 import { buildChain } from './fx'
-import { packReady, onPacksChanged, loadPack, resetMissing } from './samples'
+import { packInUse, packReady, onPacksChanged, loadPack, resetMissing } from './samples'
 import { customId, newFx, orderChain, type CustomSound, type FxSlot, type StemStream, type VstEvent, type VstFailure, type VstFxSlot, type VstSlotSpec } from '@shared/sounds'
 import { NativeTrack } from './native'
 import { customSound, setCustomSounds, swapFor, vstSwapFor } from './custom'
@@ -22,7 +23,8 @@ export function defaultFx(sound: SoundId): FxSlot[] {
     case 'steel': case 'nylon': return [rv(0.14, 1.6)]
     case 'strings': case 'voice': case 'pad': return [rv(0.3, 3)]
     case 'brass': case 'reed': case 'lead': return [rv(0.18)]
-    case 'drums': return [rv(0.08, 1.2)]
+    case 'drive': case 'dist': return [rv(0.1, 1.4)]
+    case 'drums': return [rv(0.12, 1)]
     default: return []
   }
 }
@@ -342,19 +344,8 @@ class Player {
     for (const part of s.parts) {
       const ns = flattenPart(part, this.tm1)
       const sound = soundFor(part)
-      ns.forEach((n, i) => {
-        const opts: NoteOpts = { tech: n.tech, bend: n.bend, staccato: n.staccato, accent: n.accent }
-        if (n.tech?.includes('slide')) {
-          // first later note that starts once this one ends (binary search; notes are sorted by tick)
-          const target = n.tick + n.dur - 1
-          let lo = i + 1, hi = ns.length
-          while (lo < hi) { const m = (lo + hi) >> 1; if (ns[m].tick < target) lo = m + 1; else hi = m }
-          if (lo < ns.length) opts.slideTo = ns[lo].pitch - n.pitch
-        }
-        const prevEv = i > 0 ? ns[i - 1] : null
-        if (prevEv?.tech?.includes('hammer') && prevEv.tick + prevEv.dur === n.tick) opts.legato = true
-        all.push({ ...n, opts, sound })
-      })
+      const voiced = voiceNotes(part, ns)
+      ns.forEach((n, i) => all.push({ ...n, opts: voiced[i], sound }))
     }
     all.sort((a, b) => a.tick - b.tick)
     this.notes = all
@@ -458,7 +449,7 @@ class Player {
       const sound = soundFor(part)
       const route = this.route(part)
       const builtins = orderChain(fxFor(part)).filter((slot) => slot.type !== 'vst3')
-      const key = `${route}|${sound}|${packReady(sound)}|${JSON.stringify(builtins)}`
+      const key = `${route}|${sound}|${packInUse(sound)}|${JSON.stringify(builtins)}`
       let b = this.buses.get(part.id)
       if (b && b.key !== key) { b.pan.disconnect(); b.capture?.disconnect(); this.buses.delete(part.id); b = undefined }
       if (!b) {

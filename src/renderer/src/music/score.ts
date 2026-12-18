@@ -1,6 +1,6 @@
-import type { Arpeggio, Measure, NoteEvent, NoteHead, Part, Score, InstrumentKind, Project, Technique } from '@shared/types'
+import type { Arpeggio, BendType, Measure, NoteEvent, NoteHead, Part, Score, InstrumentKind, Project, Technique } from '@shared/types'
 import { PPQ } from '@shared/types'
-import { decompose, INSTRUMENTS, measureTicks, isFretted, spell, letterIndex, keyAccidentals } from './theory'
+import { decompose, durInfo, tripletBase, INSTRUMENTS, measureTicks, isFretted, spell, letterIndex, keyAccidentals } from './theory'
 
 let idCounter = 0
 export function uid(prefix = 'e'): string {
@@ -18,6 +18,19 @@ export function emptyMeasure(mt: number): Measure {
     acc.push(restEvent(start, d))
     return acc
   }, []) }
+}
+
+/** Techniques that lead out of a note, so they sit on the last of its tied pieces. */
+const LEADS_OUT = new Set<Technique>(['slide', 'hammer', 'slideOut'])
+
+/** One piece of a note that is written as several tied ones: each marking appears once, on the piece it belongs to. */
+export function tiedPiece(e: NoteEvent, first: boolean, last: boolean): NoteEvent {
+  if (first && last) return { ...e }
+  const tech = e.tech?.filter((t) => (LEADS_OUT.has(t) ? last : first))
+  const art = e.art?.filter((a) => (a === 'fermata' ? last : first))
+  const p: NoteEvent = { ...e, id: first ? e.id : uid(), tie: last ? e.tie : true, tech: tech?.length ? tech : undefined, art: art?.length ? art : undefined }
+  if (!first) for (const k of ['dynamic', 'arpeggio', 'strum', 'bend', 'bendType', 'trill', 'pick', 'grace', 'text'] as const) delete p[k]
+  return p
 }
 
 /**
@@ -39,12 +52,10 @@ export function normalizeMeasure(m: Measure, mt: number): Measure {
     if (end <= start) continue
     if (start > pos) for (const d of decompose(pos, start - pos, false)) { out.push(restEvent(pos, d)); pos += d }
     pos = start
-    const pieces = decompose(start, end - start)
+    const pieces = e.written && end - start === e.dur && (durInfo(e.dur) || tripletBase(e.dur)) ? [e.dur] : decompose(start, end - start)
     pieces.forEach((d, k) => {
       const last = k === pieces.length - 1
-      // bends and vibrato belong to the attack; slides and hammer-ons lead into the next note
-      const tech = e.tech?.filter((t) => (t === 'slide' || t === 'hammer' ? last : k === 0))
-      out.push({ ...e, id: k === 0 ? e.id : uid(), start: pos, dur: d, tie: last ? e.tie : true, dynamic: k === 0 ? e.dynamic : undefined, arpeggio: k === 0 ? e.arpeggio : undefined, strum: k === 0 ? e.strum : undefined, tech: tech?.length ? tech : undefined, bend: k === 0 ? e.bend : undefined })
+      out.push({ ...tiedPiece(e, k === 0, last), start: pos, dur: d })
       pos += d
     })
   }
@@ -124,10 +135,13 @@ export function setMeasureCount(score: Score, count: number): void {
 export function insertMeasures(score: Score, at: number, n = 1): void {
   const mt = measureTicks(score.timeSig)
   for (const p of score.parts) p.measures.splice(at, 0, ...Array.from({ length: n }, () => emptyMeasure(mt)))
+  if (score.sections) score.sections = score.sections.map((s) => (s.measure >= at ? { ...s, measure: s.measure + n } : s))
 }
 
 export function deleteMeasures(score: Score, from: number, to: number): void {
-  for (const p of score.parts) p.measures.splice(from, to - from + 1)
+  const n = to - from + 1
+  for (const p of score.parts) p.measures.splice(from, n)
+  if (score.sections) score.sections = score.sections.filter((s) => s.measure < from || s.measure > to).map((s) => (s.measure > to ? { ...s, measure: s.measure - n } : s))
   if (measureCount(score) === 0) setMeasureCount(score, 1)
 }
 
@@ -203,7 +217,11 @@ export interface PlayNote {
   velocity: number
   tech?: Technique[]
   bend?: number
+  bendType?: BendType
   staccato?: boolean
+  dead?: boolean
+  strum?: 'down' | 'up'
+  string?: number
   accent?: boolean
   measure: number
   eventId: string
@@ -233,20 +251,67 @@ export function flattenPart(p: Part, timing: TempoMap): PlayNote[] {
           if (e.tie) nextOpen.set(n.pitch, cont)
           continue
         }
-        const vel = dynVel !== null ? Math.round((dynVel * e.velocity) / 84) : e.velocity
+        const loud = dynVel !== null ? (dynVel * e.velocity) / 84 : e.velocity
+        const vel = Math.round(n.ghost ? loud * 0.55 : loud)
         const pn: PlayNote = {
-          partId: p.id, tick: tick + i * step, dur: e.dur - i * step, pitch: n.pitch, velocity: Math.max(1, Math.min(127, vel)),
+          partId: p.id, tick: tick + i * step, dur: e.dur - i * step, pitch: e.tech?.includes('harmonic') ? Math.min(127, n.pitch + harmonicShift(n.fret)) : n.pitch, velocity: Math.max(1, Math.min(127, vel)),
           tech: e.tech, bend: e.bend, staccato: e.art?.includes('staccato'), accent: e.art?.includes('accent') || e.art?.includes('marcato'),
-          measure: mi, eventId: e.id
+          measure: mi, eventId: e.id,
+          ...(e.bendType ? { bendType: e.bendType } : {}), ...(n.dead ? { dead: true } : {}), ...(n.string ? { string: n.string } : {}),
+          ...(e.strum ?? e.pick ? { strum: e.strum ?? e.pick } : {})
         }
-        out.push(pn)
+        if (i === 0 && e.grace?.length) addGrace(out, pn, e.grace, timing)
+        out.push(...repeated(pn, e, timing))
         if (e.tie) nextOpen.set(n.pitch, pn)
       }
       open.clear()
       nextOpen.forEach((v, k) => open.set(k, v))
     }
   })
+  ringOn(out, timing.mt)
   return out
+}
+
+/** A harmonic sounds above the fret it is touched at: at the 12th fret the same pitch, at the 7th an octave up. */
+export function harmonicShift(fret?: number): number {
+  return fret === undefined ? 12 : ({ 12: 0, 24: 12, 7: 12, 19: 0, 5: 19, 9: 19, 4: 24, 16: 12, 3: 28 } as Record<number, number>)[fret] ?? 12
+}
+
+/** Grace notes are squeezed in just before the beat, taking at most a 32nd each. */
+function addGrace(out: PlayNote[], main: PlayNote, grace: NoteHead[], timing: TempoMap): void {
+  const each = Math.min(PPQ / 8, Math.round((0.07 * timing.bpmAt(main.tick) * PPQ) / 60))
+  grace.forEach((g, i) => {
+    const tick = main.tick - (grace.length - i) * each
+    if (tick >= 0) out.push({ partId: main.partId, tick, dur: each, pitch: g.pitch, velocity: Math.max(1, Math.round(main.velocity * 0.8)), measure: main.measure, eventId: main.eventId, ...(g.string ? { string: g.string } : {}), ...(g.dead ? { dead: true } : {}) })
+  })
+}
+
+/** Tremolo picking and trills are written as one note and played as many. */
+function repeated(n: PlayNote, e: NoteEvent, timing: TempoMap): PlayNote[] {
+  const trill = e.tech?.includes('trill')
+  if (!trill && !e.tech?.includes('tremolo')) return [n]
+  // 32nds, or 16ths when that would be faster than a hand can move
+  const step = timing.bpmAt(n.tick) > 130 ? PPQ / 4 : PPQ / 8
+  const count = Math.max(1, Math.floor(n.dur / step))
+  // the first one is the note itself, so a tie can still lengthen the last
+  const list = Array.from({ length: count }, (_, i) => ({ ...n, tick: n.tick + i * step, dur: step, pitch: n.pitch + (trill && i % 2 ? e.trill ?? 2 : 0), tech: trill && i ? (['tap'] as Technique[]) : n.tech }))
+  list[count - 1].dur = n.dur - (count - 1) * step
+  return list
+}
+
+/** Let ring: notes sound until their string is played again or the let-ring passage ends. */
+function ringOn(notes: PlayNote[], mt: number): void {
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i]
+    if (!n.tech?.includes('letRing')) continue
+    let end = n.tick + mt
+    for (let j = i + 1; j < notes.length && notes[j].tick < end; j++) {
+      const m = notes[j]
+      if (m.tick <= n.tick) continue
+      if (!m.tech?.includes('letRing') || (n.string && m.string ? n.string === m.string : m.pitch === n.pitch)) end = m.tick
+    }
+    n.dur = Math.max(n.dur, end - n.tick)
+  }
 }
 
 export function scoreEndTick(score: Score): number {

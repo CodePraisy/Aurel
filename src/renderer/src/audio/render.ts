@@ -3,7 +3,8 @@ import { orderChain, type VstRenderSpec } from '@shared/sounds'
 import { flattenPart, tempoMap, measureCount, type TempoMap } from '@/music/score'
 import { measureTicks } from '@/music/theory'
 import { encodeWav, peakNormalize } from '@/music/wav'
-import { playNote, partInsert, type NoteOpts } from './synth'
+import { playNote, partInsert } from './synth'
+import { voiceNotes } from './voicing'
 import { soundFor, fxFor, pluginSlots, routeFor, type Route } from './player'
 import { buildChain } from './fx'
 import { loadPack } from './samples'
@@ -94,14 +95,12 @@ async function schedulePart(ctx: OfflineAudioContext, project: Project, part: Pa
   const sound = soundFor(part)
   const notes = flattenPart(part, tm)
   const input = partInsert(ctx, sound, out)
+  const voiced = voiceNotes(part, notes)
   notes.forEach((n, i) => {
     if (n.tick < t0 || n.tick >= t1) return
     const end = Math.min(n.tick + n.dur, t1)
-    const opts: NoteOpts = { tech: n.tech, bend: n.bend, staccato: n.staccato, accent: n.accent }
-    const next = notes[i + 1]
-    if (n.tech?.includes('slide') && next) opts.slideTo = next.pitch - n.pitch
     const pitch = part.kind === 'drums' ? n.pitch : Math.max(0, Math.min(127, n.pitch + (options.transpose ?? 0)))
-    playNote(ctx, input, sound, pitch, tm.tickToSec(n.tick) - startSec, tm.tickToSec(end) - tm.tickToSec(n.tick), n.velocity, opts)
+    playNote(ctx, input, sound, pitch, tm.tickToSec(n.tick) - startSec, tm.tickToSec(end) - tm.tickToSec(n.tick), n.velocity, voiced[i])
   })
 }
 

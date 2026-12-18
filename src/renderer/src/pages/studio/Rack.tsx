@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Download, Check, Loader2 } from 'lucide-react'
 import type { Part } from '@shared/types'
-import { packFor, type FxSlot, type PackStatus } from '@shared/sounds'
+import { packFor, RECORDED, SOUND_PACKS, type FxSlot, type PackStatus } from '@shared/sounds'
 import { useProject } from '@/store/project'
 import { useApp } from '@/store/app'
 import { api } from '@/lib/api'
@@ -22,7 +22,7 @@ export default function Rack() {
   const [pickingInstrument, setPickingInstrument] = useState(false)
   const part = project?.score.parts.find((p) => p.id === rackPart)
   const downloading = Object.values(jobs).some((j) => (j.kind === 'sounds' || j.kind === 'tools') && !j.done)
-  useEffect(() => { if (rackPart) void api.sounds.status().then(setPacks) }, [rackPart, downloading])
+  useEffect(() => { if (rackPart) void api.sounds.status().then((all) => setPacks(all.filter((p) => SOUND_PACKS.some((x) => x.id === p.id)))) }, [rackPart, downloading])
   if (!part) return null
   const close = () => useProject.setState({ rackPart: null })
   const sound = soundFor(part)
@@ -36,7 +36,7 @@ export default function Rack() {
     toast(`Saved as the default effects for ${SOUNDS.find((s) => s.id === sound)?.label ?? 'this instrument'}.`, 'ok')
   }
   const setChain = (fx: FxSlot[]) => updatePart(part.id, { fx })
-  const packStatus = (id: string) => packs.find((p) => p.id === id)
+  const packStatus = (id: string) => packs.find((p) => p.id === (RECORDED[id] ?? id))
   const choose = (id: string) => {
     updatePart(part.id, { sound: id, vstInstrument: undefined })
     setTimeout(() => player.preview({ ...part, sound: id, vstInstrument: undefined } as Part, part.kind === 'drums' ? 38 : part.clef === 'bass' ? 40 : 64, 100, 1.2), 50)
@@ -76,7 +76,7 @@ export default function Rack() {
               return (
                 <div key={s.id} className={cx('flex items-center gap-2 px-2.5 h-9 rounded-lg cursor-pointer text-[13px]', on ? 'bg-accent/15 text-accent' : 'hover:bg-fg/[0.06]')} onClick={() => choose(s.id)}>
                   <span className="flex-1 truncate">{s.label}{swapName(s.id) ? <span className="text-faint text-[11px]"> · plays {swapName(s.id)}</span> : s.for.includes(part.kind) && !on ? <span className="text-faint text-[11px]"> · suggested</span> : null}</span>
-                  {st && !st.ready && (downloading ? <Loader2 size={13} className="animate-spin text-faint" /> : <button className="icon-btn !h-6 !w-6" title={`Download ${packFor(s.id)?.label}`} onClick={(e) => { e.stopPropagation(); void download([s.id]) }}><Download size={13} /></button>)}
+                  {st && !st.ready && (downloading ? <Loader2 size={13} className="animate-spin text-faint" /> : <button className="icon-btn !h-6 !w-6" title={`Download ${packFor(RECORDED[s.id] ?? s.id)?.label}`} onClick={(e) => { e.stopPropagation(); void download([RECORDED[s.id] ?? s.id]) }}><Download size={13} /></button>)}
                   {st?.ready && on && <Check size={14} />}
                 </div>
               )

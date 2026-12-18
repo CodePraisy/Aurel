@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Play, Pause, Square, Repeat, Timer, Gauge, Music4, TrendingUp, BookmarkPlus, Trash2, SkipBack, ArrowUpDown, Loader2, ChevronDown, AlertTriangle } from 'lucide-react'
-import type { Listen, Project } from '@shared/types'
+import { Bookmark, Play, Pause, Square, Repeat, Timer, Gauge, Music4, TrendingUp, BookmarkPlus, Trash2, SkipBack, ArrowUpDown, Loader2, ChevronDown, AlertTriangle } from 'lucide-react'
+import type { Listen, Project, Section } from '@shared/types'
 import { player } from '@/audio/player'
 import { useProject } from '@/store/project'
 import { useApp } from '@/store/app'
@@ -128,6 +128,7 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
         </div>
         {o.loop && bars > 0 && <div className={cx('absolute top-1/2 -translate-y-1/2 h-[7px] rounded-full pointer-events-none transition-opacity', o.loopOn ? 'bg-accent2/35 ring-1 ring-accent2/70' : 'bg-fg/10')}
           style={{ left: `${(o.loop.from / bars) * 100}%`, width: `${((o.loop.to - o.loop.from + 1) / bars) * 100}%` }} />}
+        {project.score.sections?.map((s) => s.measure > 0 && s.measure < bars && <div key={s.measure} className="absolute top-1/2 -translate-y-1/2 h-[9px] w-[2px] rounded bg-fg/40 pointer-events-none" style={{ left: `${(s.measure / bars) * 100}%` }} />)}
         <div ref={knobRef} className="absolute top-1/2 h-3.5 w-3.5 -mt-[7px] -ml-[7px] rounded-full bg-accent shadow-[0_0_10px_rgb(var(--accent)/.6)] scale-0 group-hover:scale-100 transition-transform" />
       </div>
       <div className="min-h-[58px] flex flex-wrap items-center px-4 py-1 gap-2">
@@ -161,6 +162,7 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
 
         <div className="w-px h-6 bg-line mx-2" />
         <LoopControl project={project} bars={bars} />
+        {!!project.score.sections?.length && <SectionMenu sections={project.score.sections} bars={bars} mt={mt} />}
         <Popover width={260} side="top" align="right" trigger={(t) => <button className={cx('icon-btn', o.trainer.on && 'on')} title="Speed trainer" onClick={t}><TrendingUp size={16} /></button>}>
           {() => (
             <div className="p-2.5 space-y-3">
@@ -187,6 +189,31 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
         <BarCount project={project} />
       </div>
     </div>
+  )
+}
+
+/** Jump to a named section of the song, or loop it. */
+function SectionMenu({ sections, bars, mt }: { sections: Section[]; bars: number; mt: number }) {
+  const go = (measure: number) => { if (player.state === 'playing') player.play(measure * mt); else player.seek(measure * mt) }
+  return (
+    <Popover width={270} side="top" trigger={(t, open) => <button className={cx('icon-btn', open && 'on')} aria-label="Sections" title="Jump to a section" onClick={t}><Bookmark size={16} /></button>}>
+      {(close) => (
+        <div className="p-1.5">
+          <div className="label px-1 pb-1.5">Sections</div>
+          <div className="max-h-[280px] overflow-auto">
+            {sections.map((s, i) => {
+              const to = Math.max(s.measure, (sections[i + 1]?.measure ?? bars) - 1)
+              return (
+                <div key={s.measure} className="flex items-center rounded-lg hover:bg-fg/[0.06]">
+                  <button className="flex-1 min-w-0 text-left px-2 h-8 text-[13px] truncate" onClick={() => { go(s.measure); close() }}>{s.name} <span className="text-faint text-[11px]">bar {s.measure + 1}</span></button>
+                  <button className="icon-btn !h-7 !w-7" aria-label={`Loop ${s.name}`} title="Loop this section" onClick={() => { player.setOptions({ loop: { from: s.measure, to }, loopOn: true }); go(s.measure); close() }}><Repeat size={13} /></button>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </Popover>
   )
 }
 

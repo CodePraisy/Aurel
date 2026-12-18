@@ -45,6 +45,22 @@ export function ArpeggioEditor({ current, bpm, onClose, onApply }: { current?: A
   )
 }
 
+export function SectionEditor({ bar, current, onClose, onApply }: { bar: number; current: string; onClose: () => void; onApply: (name: string) => void }) {
+  const [name, setName] = useState(current)
+  return (
+    <Modal open onClose={onClose} title={`Section at bar ${bar + 1}`} width={350}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); onApply(name) }}>
+        <input className="field w-full" aria-label="Section name" placeholder="Verse, Chorus, Solo…" value={name} maxLength={60} autoFocus onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} />
+        <div className="flex gap-2 justify-end">
+          {current && <button type="button" className="btn-danger mr-auto" onClick={() => onApply('')}>Remove</button>}
+          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn-primary">Save</button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 export function TransposeEditor({ playback, current, hasSelection, onClose, onApply }: {
   playback: boolean; current: number; hasSelection: boolean; onClose: () => void; onApply: (semitones: number, selectedOnly: boolean) => void
 }) {

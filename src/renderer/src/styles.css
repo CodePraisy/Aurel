@@ -95,6 +95,8 @@ input[type='range'].slider:hover::-webkit-slider-thumb { transform: scale(1.15);
 
 .score-sheet svg { overflow: visible; }
 .score-sheet svg text { fill: rgb(var(--ink)); }
+.score-sheet .vf-barnumber text { fill: rgb(var(--ink) / 0.5); }
+.score-sheet .vf-tabmarks text { fill: rgb(var(--ink) / 0.82); }
 .score-sheet .part-colored text { fill: var(--part-ink); }
 .score-sheet .selected-note .vf-notehead path,
 .score-sheet .selected-note.vf-tabnote text {

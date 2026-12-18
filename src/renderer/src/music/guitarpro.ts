@@ -1,7 +1,7 @@
 import { importer, midi, model, Settings } from '@coderline/alphatab/core'
-import { PPQ, type ChordSymbol, type Dynamic, type InstrumentKind, type NoteEvent, type NoteHead, type Part, type Score, type Technique, type TempoChange } from '@shared/types'
+import { PPQ, type ChordSymbol, type Dynamic, type InstrumentKind, type NoteEvent, type NoteHead, type Part, type BendType, type Score, type Section, type Technique, type TempoChange } from '@shared/types'
 import { programKind } from './midi'
-import { defaultPart, emptyMeasure, normalizeMeasure, uid } from './score'
+import { defaultPart, emptyMeasure, normalizeMeasure, tiedPiece, uid } from './score'
 import { INSTRUMENTS, isFretted, measureTicks } from './theory'
 
 /** Guitar Pro 3-8 and MusicXML files, read with alphaTab and rewritten into Aurel's score model. */
@@ -60,34 +60,61 @@ function kindOf(track: model.Track, staff: model.Staff): InstrumentKind {
   return programKind(program, false)
 }
 
+/** Guitar Pro programs that have their own sound in Aurel. */
+const PROGRAM_SOUND: Record<number, string> = { 24: 'nylon', 25: 'steel', 29: 'drive', 30: 'dist' }
+
+const BENDS: Partial<Record<model.BendType, BendType>> = {
+  [model.BendType.Release]: 'release', [model.BendType.BendRelease]: 'bendRelease',
+  [model.BendType.Prebend]: 'prebend', [model.BendType.PrebendBend]: 'prebend', [model.BendType.PrebendRelease]: 'prebendRelease'
+}
+
+function headOf(n: model.Note, staff: model.Staff, fretted: boolean): NoteHead {
+  const head: NoteHead = { pitch: Math.max(0, Math.min(127, Math.round(n.realValueWithoutHarmonic))) }
+  // alphaTab numbers strings from the lowest, Aurel from the highest
+  if (fretted && n.isStringed) { head.string = staff.tuning.length - n.string + 1; head.fret = n.fret }
+  // MusicXML gives the pitch as well as the fret; if they disagree, the pitch is right
+  const written = n.isStringed && n.octave >= 0 ? n.octave * 12 + n.tone - staff.transpositionPitch : head.pitch
+  const out: NoteHead = written !== head.pitch && written >= 0 && written <= 127 ? { pitch: written } : head
+  if (n.isGhost) out.ghost = true
+  if (n.isDead && !n.isPercussion) out.dead = true
+  return out
+}
+
 function readBeat(beat: model.Beat, staff: model.Staff, fretted: boolean): Pick<Raw, 'notes' | 'event'> {
   const tech = new Set<Technique>()
   const art = new Set<NonNullable<NoteEvent['art']>[number]>()
-  const strings = staff.tuning.length
   let bend = 0
+  let bendType: BendType | undefined
+  let trill = 0
   const notes = beat.notes.map((n) => {
-    if (n.hasBend) { tech.add('bend'); bend = Math.max(bend, (n.maxBendPoint?.value ?? 0) / 2) }
-    if (n.slideOutType !== model.SlideOutType.None) tech.add('slide')
+    if (n.hasBend) { tech.add('bend'); bend = Math.max(bend, (n.maxBendPoint?.value ?? 0) / 2); bendType = BENDS[n.bendType] ?? bendType }
+    const out = n.slideOutType
+    if (out === model.SlideOutType.Shift || out === model.SlideOutType.Legato) tech.add('slide')
+    else if (out !== model.SlideOutType.None) tech.add('slideOut')
+    if (n.slideInType !== model.SlideInType.None) tech.add('slideIn')
+    if (n.isLetRing) tech.add('letRing')
+    if (n.isLeftHandTapped) tech.add('tap')
+    if (n.isTrill) { tech.add('trill'); trill = Math.max(1, Math.abs(n.trillValue - n.realValue) || 2) }
     if (n.isHammerPullOrigin) tech.add('hammer')
     if (n.isPalmMute) tech.add('palmMute')
     if (n.isHarmonic) tech.add('harmonic')
     if (n.vibrato !== model.VibratoType.None || beat.vibrato !== model.VibratoType.None) tech.add('vibrato')
-    if (n.isDead && !n.isPercussion) { tech.add('palmMute'); art.add('staccato') }
     if (n.isStaccato) art.add('staccato')
     if (n.accentuated === model.AccentuationType.Normal) art.add('accent')
     if (n.accentuated === model.AccentuationType.Heavy) art.add('marcato')
     if (n.accentuated === model.AccentuationType.Tenuto) art.add('tenuto')
-    const head: NoteHead = { pitch: Math.max(0, Math.min(127, Math.round(n.realValueWithoutHarmonic))) }
-    // alphaTab numbers strings from the lowest, Aurel from the highest
-    if (fretted && n.isStringed) { head.string = strings - n.string + 1; head.fret = n.fret }
-    // MusicXML gives the pitch as well as the fret; if they disagree, the pitch is right
-    const written = n.isStringed && n.octave >= 0 ? n.octave * 12 + n.tone - staff.transpositionPitch : head.pitch
-    if (written !== head.pitch && written >= 0 && written <= 127) return { head: { pitch: written }, tied: n.isTieDestination }
-    return { head, tied: n.isTieDestination }
+    return { head: headOf(n, staff, fretted), tied: n.isTieDestination }
   })
+  if (beat.isTremolo) tech.add('tremolo')
+  if (beat.tap) tech.add('tap')
   const event: Partial<NoteEvent> = {}
   if (tech.size) event.tech = [...tech]
   if (bend) event.bend = bend
+  if (bend && bendType) event.bendType = bendType
+  if (trill) event.trill = trill
+  if (beat.pickStroke === model.PickStroke.Down) event.pick = 'down'
+  if (beat.pickStroke === model.PickStroke.Up) event.pick = 'up'
+  if (beat.text) event.text = clean(beat.text)
   if (art.size) event.art = [...art]
   if (beat.brushType === model.BrushType.BrushDown) event.strum = 'down'
   if (beat.brushType === model.BrushType.BrushUp) event.strum = 'up'
@@ -134,9 +161,10 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
   const main = [...meters.values()].sort((a, b) => b.ticks - a.ticks)[0]
   const timeSig = { num: main.num, den: main.den }
   const mt = measureTicks(timeSig)
-  // a pickup bar goes at the end of a full first measure
+  // a short first bar is a pickup, marked as one or not: it goes at the end of a full first measure
   const pickup = bars[0].end - bars[0].start
-  const lead = bars[0].master.isAnacrusis && pickup < mt ? mt - pickup : 0
+  const lead = pickup < mt ? mt - pickup : 0
+  if (lead && bars.slice(1).every((b) => b.master.timeSignatureNumerator === main.num && b.master.timeSignatureDenominator === main.den)) meters.clear()
   const shift = lead - bars[0].start
   const count = Math.max(1, Math.ceil((bars[bars.length - 1].end + shift) / mt))
 
@@ -158,16 +186,18 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
         let voices = 0
         for (const voice of bar.voices) {
           let sounding = false
+          let grace: NoteHead[] = []
           for (const beat of voice.beats) {
-            if (beat.graceType !== model.GraceType.None) { if (beat.notes.length) lost.grace++; continue }
+            if (beat.graceType !== model.GraceType.None) { for (const n of beat.notes) grace.push(headOf(n, staff, fretted)); continue }
             // display times are the written ones: no swing and no room taken by grace notes
             const tick = b.start + shift + beat.displayStart * SCALE
             if (wantChords && beat.chord?.name) found.push({ measure: Math.floor(tick / mt), tick: Math.round(tick % mt), name: clean(beat.chord.name) })
-            if (beat.isRest || !beat.notes.length) continue
+            if (beat.isRest || !beat.notes.length) { lost.grace += grace.length; grace = []; continue }
             sounding = true
             const read = readBeat(beat, staff, fretted)
             const dynamic = dynamicOf(beat.dynamics)
-            raw.push({ tick, end: tick + beat.displayDuration * SCALE, notes: read.notes, event: { ...read.event, ...(dynamic ? { dynamic } : {}) } })
+            raw.push({ tick, end: tick + beat.displayDuration * SCALE, notes: read.notes, event: { ...read.event, ...(dynamic ? { dynamic } : {}), ...(grace.length ? { grace } : {}) } })
+            grace = []
           }
           if (sounding) voices++
         }
@@ -177,6 +207,7 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
       for (const c of found) if (chords[chords.length - 1]?.name !== c.name) chords.push(c)
 
       const part = defaultPart(kind, 0, mt, clean(track.name) || INSTRUMENTS[kind].label)
+      if (fretted && PROGRAM_SOUND[track.playbackInfo.program]) part.sound = PROGRAM_SOUND[track.playbackInfo.program]
       if (fretted) {
         part.tuning = staff.tuning.map((t) => t - staff.transpositionPitch)
         part.capo = staff.capo
@@ -197,6 +228,7 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
     parts.push(...made)
   }
   if (!parts.length) throw new Error('This file has no notes.')
+  spreadGuitars(parts)
 
   const tempos = bars.flatMap((b) => b.tempos)
   const tempo = round1(tempos[0]?.tempo ?? gp.tempo ?? 120)
@@ -215,6 +247,12 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
     current = bpm
   }
 
+  const sections: Section[] = []
+  for (const b of bars) {
+    const name = clean(b.master.section?.text || b.master.section?.marker || '')
+    if (name) sections.push({ measure: Math.max(0, Math.floor((b.start + shift) / mt)), name })
+  }
+
   const warnings: string[] = []
   if (meters.size > 1) warnings.push(`The time signature changes in this song. Every bar is written in ${timeSig.num}/${timeSig.den}, so some bar lines moved.`)
   if (bars.some((b) => b.master.tripletFeel !== model.TripletFeel.NoTripletFeel)) warnings.push('The swing feel is written and played straight.')
@@ -228,10 +266,18 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
     score: {
       title: clean(gp.title) || fallbackTitle, composer: clean(gp.artist) || clean(gp.music), tempo, timeSig,
       keyFifths: Math.max(-7, Math.min(7, bars[0].master.keySignature)), parts,
-      ...(tempoChanges.length ? { tempoChanges } : {}), ...(chords.length ? { chords } : {})
+      ...(tempoChanges.length ? { tempoChanges } : {}), ...(chords.length ? { chords } : {}), ...(sections.length ? { sections } : {})
     },
     warnings
   }
+}
+
+/** Most tabs leave every track in the middle. Two or more guitars are then spread out, as on a record. */
+function spreadGuitars(parts: Part[]): void {
+  if (parts.some((p) => p.pan)) return
+  const guitars = parts.filter((p) => INSTRUMENTS[p.kind].family === 'guitar')
+  if (guitars.length < 2) return
+  guitars.forEach((p, i) => { p.pan = i >= 2 && i === guitars.length - 1 && i % 2 === 0 ? 0 : i % 2 ? 0.55 : -0.55 })
 }
 
 /** alphaTab turns the spaces of MusicXML text into non-breaking ones. */
@@ -285,19 +331,17 @@ function toMeasures(raw: Raw[], mt: number, count: number, lost: { crowded: numb
     const pitches = new Set(r.notes.map((n) => n.head.pitch))
     const shared = next && next.tick === end ? next.notes.filter((n) => pitches.has(n.head.pitch)) : []
     const tie = !drums && shared.length > 0 && shared.every((n) => n.tied)
-    const { dynamic: marked, tech, ...rest } = r.event
+    const { dynamic: marked, ...rest } = r.event
     const changed = marked && marked !== dynamic ? marked : undefined
     if (marked) dynamic = marked
     for (let t = r.tick; t < end;) {
       const mi = Math.floor(t / mt)
       const stop = Math.min(end, (mi + 1) * mt)
       const first = t === r.tick, last = stop === end
-      // slides and hammer-ons lead into the next note; everything else belongs to the attack
-      const own = tech?.filter((x) => (x === 'slide' || x === 'hammer' ? last : first))
-      events[mi].push({
-        ...(first ? rest : {}), id: uid(), start: t - mi * mt, dur: stop - t, notes: r.notes.map((n) => ({ ...n.head })), velocity: 84,
-        ...(last ? (tie ? { tie: true } : {}) : { tie: true }), ...(own?.length ? { tech: own } : {}), ...(first && changed ? { dynamic: changed } : {})
-      })
+      events[mi].push(tiedPiece({
+        ...rest, id: uid(), start: t - mi * mt, dur: stop - t, written: true, notes: r.notes.map((n) => ({ ...n.head })), velocity: 84,
+        ...(tie ? { tie: true } : {}), ...(changed ? { dynamic: changed } : {})
+      }, first, last))
       t = stop
     }
   })

@@ -25,7 +25,7 @@ import Waveform from './studio/Waveform'
 import { useStudioKeys } from './studio/shortcuts'
 import { ADDABLE } from './Dialogs'
 import TimeSignaturePicker, { parseTimeSignature } from './studio/TimeSignaturePicker'
-import { ArpeggioEditor, TransposeEditor } from './studio/ScoreEditDialogs'
+import { ArpeggioEditor, SectionEditor, TransposeEditor } from './studio/ScoreEditDialogs'
 
 function stored(key: string, def: number): number { try { const v = localStorage.getItem(key); return v ? +v : def } catch { return def } }
 function store(key: string, v: number) { try { localStorage.setItem(key, String(v)) } catch { /* storage unavailable */ } }
@@ -83,6 +83,7 @@ export default function Studio({ projectId }: { projectId: string }) {
   const [exportOpen, setExportOpen] = useState(false)
   const [rhythmField, setRhythmField] = useState<RhythmField | null>(null)
   const [rollTarget, setRollTarget] = useState<{ partId: string; eventId: string } | null>(null)
+  const [sectionBar, setSectionBar] = useState<number | null>(null)
   const [transposeTarget, setTransposeTarget] = useState<'score' | 'playback' | null>(null)
   const [showInst, setShowInst] = useState(() => stored('aurel.inst', 1) === 1)
   const [sideW, dragSide] = useDrag(256, 'aurel.side', 200, 420, 'x')
@@ -296,7 +297,7 @@ export default function Studio({ projectId }: { projectId: string }) {
           {hasParts && !lyricsMode && hasNotation ? (
             <>
               <Toolbar project={p} onEditArpeggio={editArpeggio} onTranspose={() => setTransposeTarget('score')} />
-              <div className="flex-1 min-h-0"><ScoreView project={sheetProject} loop={loop} onEditArpeggio={editArpeggio} /></div>
+              <div className="flex-1 min-h-0"><ScoreView project={sheetProject} loop={loop} onEditArpeggio={editArpeggio} onEditSection={setSectionBar} /></div>
               {showInst && !singerView && (
                 <>
                   <div className="h-1 -mb-0.5 cursor-row-resize hover:bg-accent/40 z-10" onMouseDown={dragInst} />
@@ -321,6 +322,7 @@ export default function Studio({ projectId }: { projectId: string }) {
         })
         setRollTarget(null)
       }} />}
+      {sectionBar !== null && <SectionEditor bar={sectionBar} current={p.score.sections?.find((x) => x.measure === sectionBar)?.name ?? ''} onClose={() => setSectionBar(null)} onApply={(name) => { useProject.getState().setSection(sectionBar, name); setSectionBar(null) }} />}
       {transposeTarget && <TransposeEditor playback={transposeTarget === 'playback'} current={transposeTarget === 'playback' ? player.opts.transpose : 0} hasSelection={transposeTarget === 'score' && !!(noteSelection || range)} onClose={() => setTransposeTarget(null)} onApply={(semitones, selection) => {
         if (transposeTarget === 'playback') player.setOptions({ transpose: semitones })
         else if (semitones && selection) transposeSel(semitones)

@@ -8,6 +8,7 @@ import { NoteField } from '@/components/NoteField'
 import Sidebar from '@/components/Sidebar'
 import { openSession } from '@/store/sessions'
 import { RefreshCw, X, Check, AlertCircle, Info, FileAudio } from 'lucide-react'
+import { RECORDED } from '@shared/sounds'
 import { useApp } from '@/store/app'
 import { api } from '@/lib/api'
 import { cx, Modal, Progress } from '@/components/ui'
@@ -98,8 +99,18 @@ export default function App() {
   // first run: fetch instrument sounds and the YouTube importer in the background
   const setupStarted = useRef(false)
   useEffect(() => {
-    if (!settings || setupStarted.current || settings.setupDone || !settings.autoSetup) return
+    if (!settings || setupStarted.current || !settings.autoSetup) return
     setupStarted.current = true
+    if (settings.setupDone) {
+      // installed before the recorded guitar, bass and drums existed: fetch those once
+      if (navigator.onLine) void api.sounds.status().then(async (all) => {
+        const missing = [...new Set(Object.values(RECORDED))].filter((id) => !all.find((p) => p.id === id)?.ready)
+        if (!missing.length) return
+        const { jobId } = await api.sounds.download(missing)
+        useApp.getState().track(jobId, 'Downloading the new guitar, bass and drum recordings')
+      }).catch(() => undefined)
+      return
+    }
     void api.setup.run().then(({ jobId }) => useApp.getState().track(jobId, 'Setting up Aurel: downloading instrument sounds'))
   }, [settings])
   useEffect(() => {

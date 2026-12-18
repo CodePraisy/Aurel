@@ -16,6 +16,9 @@ export type TranscriptionSource = typeof TRANSCRIPTION_SOURCES[number]
 export type Clef = 'treble' | 'bass' | 'treble8' | 'percussion'
 export type Articulation = 'staccato' | 'accent' | 'tenuto' | 'marcato' | 'fermata'
 export type Technique = 'bend' | 'slide' | 'hammer' | 'palmMute' | 'harmonic' | 'vibrato'
+  | 'letRing' | 'tremolo' | 'trill' | 'tap' | 'slideIn' | 'slideOut'
+/** Shape of a bend; a plain bend goes up and stays. */
+export type BendType = 'bend' | 'bendRelease' | 'prebend' | 'prebendRelease' | 'release'
 export type Dynamic = 'pp' | 'p' | 'mp' | 'mf' | 'f' | 'ff'
 /** Rolled chord. `beats` is the gap between successive notes, in beats (quarter notes). */
 export interface Arpeggio { direction: 'up' | 'down'; beats?: number; /** older projects: gap in milliseconds */ delayMs?: number }
@@ -24,6 +27,8 @@ export interface NoteHead {
   pitch: number // MIDI pitch (sounding)
   string?: number // 1 = highest string. Only for fretted parts; auto-assigned when absent
   fret?: number
+  ghost?: boolean // played softly, written in parentheses
+  dead?: boolean // muted string, written as an X
 }
 
 export interface NoteEvent {
@@ -31,12 +36,18 @@ export interface NoteEvent {
   start: number // ticks from start of measure
   dur: number // ticks; always a representable (optionally dotted) value
   rest?: boolean
+  written?: boolean // keep this value as one note even across a beat, as the tab's author wrote it
   notes: NoteHead[]
   velocity: number // 1..127
   tie?: boolean // tied into the next event
   art?: Articulation[]
   tech?: Technique[]
   bend?: number // semitones for 'bend'
+  bendType?: BendType
+  trill?: number // semitones above the note for 'trill'
+  pick?: 'down' | 'up' // pick stroke written over the tab
+  grace?: NoteHead[] // quick notes just before this one
+  text?: string // words written over the note
   dynamic?: Dynamic
   arpeggio?: Arpeggio
   /** strum direction heard in the recording (shown as an arrow over the tab) */
@@ -78,12 +89,15 @@ export interface Part {
 }
 
 export interface TempoChange { measure: number; bpm: number }
+/** A named place in the song (Intro, Chorus …) starting at a bar. */
+export interface Section { measure: number; name: string }
 
 export interface Score {
   title: string
   composer: string
   tempo: number // bpm (quarter note)
   tempoChanges?: TempoChange[]
+  sections?: Section[]
   timeSig: { num: number; den: number }
   keyFifths: number // -7..7
   parts: Part[]

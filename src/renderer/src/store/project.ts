@@ -66,6 +66,12 @@ interface EditorState {
   setFret(fret: number): void
   toggleArt(a: Articulation): void
   toggleTech(t: Technique): void
+  /** Change the selected note in place. */
+  patchSel(change: (e: NoteEvent) => void): void
+  /** Muted string (x) or ghost note, for every note of the selected chord. */
+  toggleHead(flag: 'dead' | 'ghost'): void
+  /** Name the section that starts at a bar; an empty name removes it. */
+  setSection(measure: number, name: string): void
   setDynamic(d: Dynamic | null): void
   toggleTie(): void
   copy(): void
@@ -552,8 +558,22 @@ export const useProject = create<EditorState>((set, get) => {
         const e = sc.parts.find((x) => x.id === s.part.id)!.measures[s.mi].events[s.ei]
         e.tech = toggleIn(e.tech, t)
         if (t === 'bend' && e.tech.includes('bend')) e.bend = e.bend ?? 2
+        if (t === 'trill' && e.tech.includes('trill')) e.trill = e.trill ?? 2
       })
     },
+    patchSel: (change) => {
+      const s = findSel(get())
+      if (!s || s.e.rest) return
+      editScore((sc) => change(sc.parts.find((x) => x.id === s.part.id)!.measures[s.mi].events[s.ei]))
+    },
+    toggleHead: (flag) => get().patchSel((e) => {
+      const on = !e.notes.every((n) => n[flag])
+      e.notes = e.notes.map((n) => ({ ...n, [flag]: on || undefined }))
+    }),
+    setSection: (measure, name) => editScore((sc) => {
+      const rest = (sc.sections ?? []).filter((x) => x.measure !== measure)
+      sc.sections = [...rest, ...(name.trim() ? [{ measure, name: name.trim().slice(0, 60) }] : [])].sort((a, b) => a.measure - b.measure)
+    }),
     setDynamic: (d) => {
       const s = findSel(get())
       if (!s || s.e.rest) return

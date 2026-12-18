@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Part, Project, ViewMode } from '@shared/types'
 import { renderScore, playbackWaypoints, playbackX, xForTick, systemForMeasure, type ScoreLayout, type Colors } from '@/notation/render'
+import { STRING_GAP } from '@/notation/tab'
 import { measureTicks, isFretted, midiName } from '@/music/theory'
 import { diatonicShift } from '@/music/score'
 import { PPQ } from '@shared/types'
@@ -14,7 +15,7 @@ import { openContextMenu } from '@/components/menu'
 import { ADDABLE } from '../Dialogs'
 import { partRemovalActions } from './PartsPanel'
 import { INSTRUMENTS } from '@/music/theory'
-import { Play, Repeat, Trash2, ArrowUp, ArrowDown, Copy, ClipboardPaste, ListPlus, ListX, Plus, SlidersHorizontal, Waves, ChevronsLeft } from 'lucide-react'
+import { Bookmark, Play, Repeat, Trash2, ArrowUp, ArrowDown, Copy, ClipboardPaste, ListPlus, ListX, Plus, SlidersHorizontal, Waves, ChevronsLeft } from 'lucide-react'
 
 function cssColor(name: string, alpha = 1): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim().split(/\s+/).join(',')
@@ -48,7 +49,7 @@ export function visibleParts(p: Project): Part[] {
   return part.group ? p.score.parts.filter((x) => x.group === part.group && drawn(x)) : [part]
 }
 
-export default function ScoreView({ project, loop, onEditArpeggio }: { project: Project; loop: { from: number; to: number } | null; onEditArpeggio: (partId: string, eventId: string) => void }) {
+export default function ScoreView({ project, loop, onEditArpeggio, onEditSection }: { project: Project; loop: { from: number; to: number } | null; onEditArpeggio: (partId: string, eventId: string) => void; onEditSection: (measure: number) => void }) {
   const host = useRef<HTMLDivElement>(null)
   const svgHost = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -80,7 +81,7 @@ export default function ScoreView({ project, loop, onEditArpeggio }: { project: 
   latest.current = { score: project.score, parts }
   const notationKey = useMemo(() => {
     const sc = project.score
-    return JSON.stringify([sc.title, sc.composer, sc.tempo, sc.timeSig, sc.keyFifths, sc.chords,
+    return JSON.stringify([sc.title, sc.composer, sc.tempo, sc.timeSig, sc.keyFifths, sc.chords, sc.sections, sc.tempoChanges,
       parts.map((p) => [p.id, p.name, p.kind, p.clef, p.group, p.tuning, p.capo, p.color, identity(p.measures)]),
       project.score.parts.find((p) => p.kind === 'singer')?.lyrics, project.audio?.offset, project.audio?.tempoLinked, project.audio?.referenceTempo])
   }, [project.score, parts])
@@ -227,7 +228,7 @@ export default function ScoreView({ project, loop, onEditArpeggio }: { project: 
     if (h.row.kind === 'tab') {
       const part = project.score.parts.find((p) => p.id === h.row.partId)
       const n = part?.tuning?.length ?? 6
-      useProject.setState({ tabString: Math.max(1, Math.min(n, Math.round((h.y - h.row.y) / 13) + 1)) })
+      useProject.setState({ tabString: Math.max(1, Math.min(n, Math.round((h.y - h.row.y) / STRING_GAP) + 1)) })
     }
     player.seek(h.m.index * mt + (h.ev?.start ?? 0))
   }
@@ -265,6 +266,7 @@ export default function ScoreView({ project, loop, onEditArpeggio }: { project: 
       { label: selectedNotes ? 'Copy selected notes' : 'Copy bars', icon: <Copy size={14} />, hint: 'Ctrl C', onClick: () => useProject.getState().copy() },
       { label: 'Paste', icon: <ClipboardPaste size={14} />, hint: 'Ctrl V', disabled: !useProject.getState().clipboard, onClick: () => useProject.getState().paste() },
       { label: 'Duplicate bars', hint: 'Ctrl D', onClick: () => useProject.getState().duplicate() },
+      { label: project.score.sections?.some((s) => s.measure === mi) ? 'Edit section name…' : 'Name a section here…', icon: <Bookmark size={14} />, onClick: () => onEditSection(mi) },
       { label: 'Insert bar before', icon: <ListPlus size={14} />, onClick: () => useProject.getState().addMeasures(mi) },
       { label: 'Insert bar after', icon: <ListPlus size={14} />, onClick: () => useProject.getState().addMeasures(mi + 1) },
       { label: r.from === r.to ? 'Delete bar' : `Delete bars ${r.from + 1}–${r.to + 1}`, icon: <ListX size={14} />, danger: true, onClick: () => useProject.getState().removeMeasures() },
@@ -359,7 +361,7 @@ export default function ScoreView({ project, loop, onEditArpeggio }: { project: 
         overlays.push(<div key={`cur${row.kind}`} className="absolute rounded-[5px] bg-accent/20 ring-1 ring-accent/70 pointer-events-none transition-all duration-75" style={{ left: (x - 5) * zoom, top: (row.y - 14) * zoom, width: 22 * zoom, height: (row.h + 28) * zoom }} />)
         const part = project.score.parts.find((p) => p.id === row.partId)
         if (row.kind === 'tab' && part && isFretted(part.kind)) {
-          overlays.push(<div key="str" className="absolute bg-accent pointer-events-none rounded" style={{ left: (x - 8) * zoom, top: (row.y + (tabString - 1) * 13 - 1) * zoom, width: 28 * zoom, height: 2 }} />)
+          overlays.push(<div key="str" className="absolute bg-accent pointer-events-none rounded" style={{ left: (x - 8) * zoom, top: (row.y + (tabString - 1) * STRING_GAP - 1) * zoom, width: 28 * zoom, height: 2 }} />)
         }
       }
     }

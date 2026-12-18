@@ -6,14 +6,15 @@ The three home-screen workflows all open the same Studio. The Studio is a notati
 
 - **Library.** SQLite index plus one folder per project (`project.json`, audio, stems, analysis). Includes search, favorites, collections, recently opened, duplicate detection (SHA-256 / YouTube ID) and portable `.aurel` files (zip).
 - **Saving and recovery.** Autosave runs 600 ms after every edit. Writes are atomic and the previous version is kept as `project.bak.json`. On startup the library re-indexes project folders, so a crash between writing a project and updating the index loses nothing.
-- **Import.** Any audio or video FFmpeg can decode, by file picker, drag-and-drop or direct URL. Plus MIDI files, YouTube (see below), and Guitar Pro 3–8 and MusicXML tabs. `music/guitarpro.ts` reads tabs with alphaTab (loaded on first use) and rewrites them into the score model: repeats are played out, rhythms go onto the 32nd/triplet grid, overlapping voices merge into one, and the most common time signature is used for the whole piece. Grace notes are left out. The user is told about each simplification. Original audio is stored as 44.1 kHz WAV.
+- **Import.** Any audio or video FFmpeg can decode, by file picker, drag-and-drop or direct URL. Plus MIDI files, YouTube (see below), and Guitar Pro 3–8 and MusicXML tabs. `music/guitarpro.ts` reads tabs with alphaTab (loaded on first use) and rewrites them into the score model: repeats are played out, rhythms go onto the 32nd/triplet grid, overlapping voices merge into one, and the most common time signature is used for the whole piece. Grace notes, dead and ghost notes, let ring, bend shapes, pick strokes, text and section names are kept. The user is told about each simplification. Original audio is stored as 44.1 kHz WAV.
 - **Composition.** Multi-part scores (piano grand staff, guitars, bass, drums, voice, orchestral, synth). Supported:
   - Note entry by keyboard, mouse, fretboard, piano or USB MIDI keyboard.
   - Tab entry by fret number.
   - Drum step grid.
   - Durations, dots, ties, rests, chords, articulations, dynamics.
-  - Bends, slides, hammer-ons, palm muting, harmonics, vibrato.
-  - Alternate tunings and capo.
+  - Bends (with release and pre-bend), slides, hammer-ons, palm muting, let ring, harmonics, vibrato, tremolo, trills, taps, dead and ghost notes, pick strokes.
+  - Alternate tunings. The capo (`setCapo` in `music/tab.ts`) keeps either the written shapes or the sounding notes.
+  - Tab is engraved by `notation/tab.ts`. VexFlow only supplies the horizontal positions, from `stepWidth`, which gives each note room according to its length.
   - Copy, paste, duplicate, transpose, insert or delete measures.
   - Undo/redo (200 steps).
   - Time signature, key and tempo changes.
@@ -54,7 +55,7 @@ The three home-screen workflows all open the same Studio. The Studio is a notati
 ## Not in this build (next milestones)
 
 1. **Recorded parameter automation.** Plug-in controls can be changed live while playing, but changes are not yet recorded over time as automation lanes.
-2. **User SF2/SFZ soundfonts.** Built-in sampled instruments now ship as downloadable packs (Salamander Grand Piano, MusyngKite GM set, acoustic kit) with a per-part effects chain (EQ, compressor, reverb, delay, chorus, amp/drive, filter, utility). Loading your own soundfonts is still to do.
+2. **User SF2/SFZ soundfonts.** Built-in sampled instruments now ship as downloadable packs (Salamander Grand Piano, direct-recorded electric guitar and bass, MuldjordKit drums, MusyngKite GM set for the rest) with a per-part effects chain (EQ, compressor, reverb, delay, chorus, amp/drive, filter, utility). Loading your own soundfonts is still to do.
 3. **Guitar Pro (.gp) import/export, and MusicXML import.**
 4. **Not supported in notation:** quintuplets and other tuplets beyond triplets (and typing triplets by hand), multiple voices per staff, repeats/voltas, and per-measure time-signature changes.
 5. **Trained classifiers.** Lead/rhythm detection and acoustic-vs-electric classification need trained models; today these are heuristics.
@@ -126,7 +127,7 @@ Each part that uses VST3 plug-ins gets its own `aurel-vst-host.exe serve` proces
 
 ## Out-of-the-box setup
 
-- First launch downloads all instrument sounds (~40 MB) and the YouTube importer (yt-dlp plus the Deno runtime it needs).
+- First launch downloads all instrument sounds (~180 MB) and the YouTube importer (yt-dlp plus the Deno runtime it needs).
 - The first Transcribe press installs the AI engine automatically: uv fetches a private Python 3.10, PyTorch (CUDA build when an NVIDIA GPU is present), Demucs, Basic Pitch and Whisper, then the per-instrument models (Transkun, CREPE, ADTOF, ONNX Runtime and the Beat This! model).
 - Imports detect tempo, 3/4 vs 4/4 and the first downbeat immediately (JS autocorrelation); the AI engine refines it.
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle, SlidersHorizontal, Copy, Piano, Guitar, Drum, Mic2, Music, AudioLines, Waves, MoreHorizontal, Plus, ArrowUp, ArrowDown, Trash2, Pencil, Layers, Headphones, SplitSquareHorizontal, GripVertical } from 'lucide-react'
 import type { InstrumentKind, Part, Project } from '@shared/types'
 import { useProject } from '@/store/project'
+import { CapoControl } from './Capo'
 import { useApp } from '@/store/app'
 import { player, soundFor } from '@/audio/player'
 import { SOUNDS, allSounds, soundLabel } from '@/audio/synth'
@@ -288,10 +289,8 @@ function PartMenu({ part, onRename, onColor, compare, onEditVst, onCustomTuning 
               <MenuItem key={k} onClick={() => { st.edit((s) => { s.parts.find((x) => x.id === part.id)!.tuning = [...t.strings]; }); close() }} hint={t.strings.map((x) => midiName(x).replace(/\d/, '')).reverse().join('')}>{t.name}</MenuItem>
             ))}
             <MenuItem onClick={() => { close(); onCustomTuning() }}>Custom tuning…</MenuItem>
-            <div className="flex items-center gap-2 px-2.5 pt-2 pb-1">
-              <span className="text-[12.5px] flex-1">Capo</span>
-              <input type="number" min={0} max={12} className="field !h-7 !w-16" value={part.capo ?? 0} onChange={(e) => st.edit((s) => { s.parts.find((x) => x.id === part.id)!.capo = Math.max(0, Math.min(12, +e.target.value || 0)) })} />
-            </div>
+            <div className="h-px bg-line my-1" />
+            <CapoControl part={part} />
           </div>
         )
         if (sub === 'pan') return (

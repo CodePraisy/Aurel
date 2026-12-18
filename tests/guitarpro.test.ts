@@ -114,11 +114,11 @@ describe('Guitar Pro import', () => {
     expect(score.tempoChanges).toEqual([{ measure: 1, bpm: 150 }])
   })
 
-  it('leaves out grace notes and reports them', () => {
+  it('plays grace notes just before the beat and keeps every other note in place', () => {
     const { score, warnings } = load(`\\track "G" \\staff {tabs} \\instrument 25
 :4 0.1 3.1{gr} 5.1 0.1 0.1`)
-    expect(played(score, score.parts[0]).map((n) => n[0])).toEqual([0, 480, 960, 1440])
-    expect(warnings.join()).toContain('1 grace note was')
+    expect(played(score, score.parts[0]).map((n) => n[0])).toEqual([0, 420, 480, 960, 1440])
+    expect(warnings).toEqual([])
   })
 
   it('reads MusicXML written by Aurel', () => {

@@ -2,8 +2,18 @@
 //  - Salamander Grand Piano V3 by Alexander Holm (CC BY 3.0), via the Tone.js audio repository
 //  - MusyngKite General MIDI soundfont, rendered to MP3 by Benjamin Gleitzman (midi-js-soundfonts, CC BY-SA 3.0)
 //  - Tone.js acoustic drum kit samples (MIT)
+//  - FSBS electric guitar, direct, by FreePats (CC0)
+//  - Black And Green Guitars (staccato notes) and Growlybass by Karoryfer Samples (CC0)
+//  - MuldjordKit by Lars Muldjord, DrumGizmo, in its FreePats edition (CC BY 4.0)
 
-export interface SampleFile { note: number; file: string; url: string }
+export interface SampleFile {
+  note: number
+  file: string
+  url: string
+  layer?: number // 0 = softest
+  art?: 'staccato'
+  piece?: string // drum kits: which drum; its files run from soft to loud
+}
 export interface SoundPack { id: string; label: string; files: SampleFile[]; credit: string }
 
 const MK = 'https://raw.githubusercontent.com/gleitz/midi-js-soundfonts/gh-pages/MusyngKite'
@@ -29,28 +39,82 @@ function kit(): SoundPack {
   return { id: 'drums', label: 'Acoustic Kit', files: [k(36, 'kick'), k(38, 'snare'), k(42, 'hihat'), k(50, 'tom1'), k(47, 'tom2'), k(43, 'tom3')], credit: 'Tone.js acoustic kit samples (MIT)' }
 }
 
+const GH = 'https://raw.githubusercontent.com'
+
+/** A Fender-style electric guitar recorded straight from the pickup. Aurel adds the amp (audio/amp.ts). */
+function electricGuitar(): SoundPack {
+  const files: SampleFile[] = []
+  const roots: [number, string][] = [[36, 'C2_s1'], [40, 'E2_s1'], [45, 'A2_s2'], [48, 'C3_s2'], [50, 'D3_s3'], [52, 'E3_s3'], [55, 'G3_s4'], [59, 'B3_s5'], [61, 'C#4_s5'], [64, 'E4_s6'], [67, 'G4_s6'], [71, 'B4_s6'], [74, 'D5_s6'], [77, 'F5_s6'], [80, 'G#5_s6'], [85, 'C#6_s6']]
+  for (const [note, base] of roots) for (const take of ['01', '02']) {
+    files.push({ note, file: `${base.replace('#', 's')}_${take}.wav`, url: `${GH}/freepats/electric-guitar-FSBS-direct/main/samples/bridge/${encodeURIComponent(`${base}_${take}.wav`)}` })
+  }
+  // this library names its octaves one higher than usual
+  for (let oct = 3; oct <= 7; oct++) for (const [pc, n] of [[1, 'db'], [4, 'e'], [7, 'g'], [10, 'bb']] as const) {
+    const note = oct * 12 + pc
+    if (note < 40 || note > 85) continue
+    for (const rr of [1, 2]) {
+      const file = `staccato_${n}${oct}_rr${rr}.wav`
+      files.push({ note, file, art: 'staccato', url: `${GH}/sfzinstruments/karoryfer.black-and-green-guitars/main/Samples/green/stac/${file}` })
+    }
+  }
+  return { id: 'eguitar', label: 'Electric Guitar, recorded direct', files, credit: 'Electric guitar: FSBS direct by FreePats (CC0) and Black And Green Guitars by Karoryfer Samples (CC0)' }
+}
+
+/** A Jazz Bass played with the fingers, also recorded direct. */
+function jazzBass(): SoundPack {
+  const roots: [number, string][] = [[25, 'db2'], [28, 'e2'], [30, 'gb2'], [33, 'a2'], [36, 'c3'], [39, 'eb3'], [42, 'gb3'], [45, 'a3'], [48, 'c4'], [51, 'eb4'], [54, 'gb4'], [57, 'a4'], [60, 'c5'], [63, 'eb5']]
+  const at = (folder: string, file: string) => ({ file, url: `${GH}/sfzinstruments/karoryfer.growlybass/master/${folder}/${file}` })
+  const files = roots.flatMap(([note, n]): SampleFile[] => [
+    { note, layer: 0, ...at('sustain', `${n}_p_rr1.wav`) },
+    ...[1, 2].map((rr) => ({ note, layer: 1, ...at('sustain', `${n}_f_rr${rr}.wav`) })),
+    ...[1, 2].map((rr) => ({ note, art: 'staccato' as const, ...at('staccato', `${n}_staccato_rr${rr}.wav`) }))
+  ])
+  return { id: 'growly', label: 'Jazz Bass, recorded direct', files, credit: 'Growlybass by Karoryfer Samples (CC0)' }
+}
+
+/** A full rock kit; every drum was hit from soft to loud. */
+function rockKit(): SoundPack {
+  const pieces: [string, number, string, string, number[]][] = [
+    ['kick', 36, 'KdrumL', 'KdrumL', [6, 12, 16, 17, 20, 21, 24, 25]], ['snare', 38, 'Snare1', 'Snare', [10, 20, 30, 36, 42, 45, 48, 51, 53, 55]],
+    ['hhClosed', 42, 'HihatClosed', 'HihatClosed', [8, 14, 18, 20, 24, 26, 28, 29]], ['hhOpen', 46, 'HihatOpen', 'HihatOpen', [8, 14, 18, 20, 24, 26, 28, 30]],
+    ['crashL', 49, 'CrashL', 'CrashL', [3, 6, 8]], ['crashR', 57, 'CrashR', 'CrashR', [5, 9, 12]], ['china', 52, 'China', 'China', [5, 10]],
+    ['ride', 51, 'RideL', 'RideL', [3, 5, 7, 9]], ['rideBell', 53, 'RideLBell', 'RideLBell', [2, 3]],
+    ['tom1', 50, 'Tom1', 'Tom1', [3, 6, 9, 11]], ['tom2', 47, 'Tom2', 'Tom2', [4, 7, 10, 13]], ['tom3', 43, 'Tom3', 'Tom3', [5, 9, 12, 15]], ['tom4', 41, 'Tom4', 'Tom4', [6, 12, 16, 20]]
+  ]
+  const files = pieces.flatMap(([piece, note, dir, stem, hits]) => hits.map((h) => ({ note, piece, file: `${h}-${stem}.flac`, url: `${GH}/freepats/muldjordkit/main/samples/${dir}/${h}-${stem}.flac` })))
+  return { id: 'kit', label: 'Rock Kit', files, credit: 'MuldjordKit by Lars Muldjord (CC BY 4.0), FreePats edition. Drum samples provided by DrumGizmo.org' }
+}
+
+/** Sounds played by a recorded instrument instead of their older General MIDI set. */
+export const RECORDED: Record<string, string> = { clean: 'eguitar', drive: 'eguitar', dist: 'eguitar', bass: 'growly', drums: 'kit' }
+
 export const SOUND_PACKS: SoundPack[] = [
   salamander(),
   musyngKite('epiano', 'E-Piano', 'electric_piano_1', 28, 103),
   musyngKite('organ', 'Drawbar Organ', 'drawbar_organ', 36, 96),
   musyngKite('steel', 'Steel-String Acoustic', 'acoustic_guitar_steel', 40, 88),
   musyngKite('nylon', 'Nylon Guitar', 'acoustic_guitar_nylon', 40, 88),
-  musyngKite('clean', 'Clean Electric Guitar', 'electric_guitar_clean', 40, 88),
-  musyngKite('drive', 'Overdriven Guitar', 'overdriven_guitar', 40, 88),
-  musyngKite('dist', 'Distortion Guitar', 'distortion_guitar', 40, 88),
-  musyngKite('bass', 'Finger Bass', 'electric_bass_finger', 23, 67),
+  electricGuitar(),
+  jazzBass(),
+  rockKit(),
   musyngKite('synthbass', 'Synth Bass', 'synth_bass_1', 24, 72),
   musyngKite('strings', 'String Ensemble', 'string_ensemble_1', 28, 100),
   musyngKite('brass', 'Brass Section', 'brass_section', 34, 84),
   musyngKite('reed', 'Flute', 'flute', 59, 98),
   musyngKite('lead', 'Saw Lead', 'lead_2_sawtooth', 36, 96),
-  musyngKite('pad', 'Warm Pad', 'pad_2_warm', 36, 96),
+  musyngKite('pad', 'Warm Pad', 'pad_2_warm', 36, 96)
+]
+
+/** Replaced by recorded instruments: no longer downloaded, but still played where they are installed and the new ones are not yet. */
+export const OLD_PACKS: SoundPack[] = [
+  musyngKite('clean', 'Clean Electric Guitar', 'electric_guitar_clean', 40, 88),
+  musyngKite('drive', 'Overdriven Guitar', 'overdriven_guitar', 40, 88),
+  musyngKite('dist', 'Distortion Guitar', 'distortion_guitar', 40, 88),
+  musyngKite('bass', 'Finger Bass', 'electric_bass_finger', 23, 67),
   kit()
 ]
 
-export const DEFAULT_PACKS = ['piano', 'steel', 'clean', 'drive', 'bass', 'drums', 'voice', 'strings']
-
-export function packFor(id: string): SoundPack | undefined { return SOUND_PACKS.find((p) => p.id === id) }
+export function packFor(id: string): SoundPack | undefined { return SOUND_PACKS.find((p) => p.id === id) ?? OLD_PACKS.find((p) => p.id === id) }
 
 export interface PackStatus { id: string; have: number; total: number; ready: boolean }
 

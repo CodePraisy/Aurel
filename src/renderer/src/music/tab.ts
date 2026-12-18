@@ -1,8 +1,9 @@
 import { INSTRUMENTS, TUNINGS } from './theory'
-import type { NoteEvent, Part } from '@shared/types'
+import type { NoteEvent, NoteHead, Part } from '@shared/types'
 
 export interface TabPos { string: number; fret: number }
 export const MAX_FRET = 24
+export const MAX_CAPO = 12
 
 export function tuningOf(p: Part): number[] {
   return p.tuning ?? [64, 59, 55, 50, 45, 40]
@@ -22,6 +23,30 @@ export function positionsFor(p: Part, pitch: number): TabPos[] {
     if (fret >= 0 && fret <= MAX_FRET - capo) out.push({ string: i + 1, fret })
   })
   return out
+}
+
+/**
+ * Put the capo on another fret.
+ *  shapes: the written frets stay, so the part sounds higher or lower (what a player does to change key)
+ *  sound:  the notes stay, so the written frets move; a note below the capo goes to another string
+ */
+export function setCapo(p: Part, capo: number, keep: 'shapes' | 'sound'): void {
+  const next = Math.max(0, Math.min(MAX_CAPO, Math.round(capo)))
+  const delta = next - (p.capo ?? 0)
+  if (!delta) return
+  const tab = keep === 'shapes' ? assignTab(p) : null
+  for (const m of p.measures) for (const e of m.events) {
+    const pos = tab?.get(e.id)
+    const move = (n: NoteHead, at?: TabPos | null): NoteHead => {
+      if (tab) return { ...n, pitch: Math.max(0, Math.min(127, n.pitch + delta)), ...(at ?? {}) }
+      const fret = n.fret === undefined ? -1 : n.fret - delta
+      const { string, fret: _old, ...rest } = n
+      return string && fret >= 0 && fret <= MAX_FRET - next ? { ...rest, string, fret } : rest
+    }
+    e.notes = e.notes.map((n, i) => move(n, pos?.[i]))
+    if (e.grace) e.grace = e.grace.map((n) => move(n))
+  }
+  p.capo = next
 }
 
 function chordCost(pos: TabPos[], hand: number): number {
@@ -161,6 +186,16 @@ export function assignTab(p: Part): Map<string, (TabPos | null)[]> {
     res.set(events[i].id, st.pos)
     k = st.back
   }
+  // a held note stays on its string
+  events.forEach((e, i) => {
+    const next = events[i + 1]
+    if (!e.tie || !next) return
+    const from = res.get(e.id)!, to = res.get(next.id)!
+    next.notes.forEach((n, j) => {
+      const same = from[e.notes.findIndex((m) => m.pitch === n.pitch)]
+      if (same && to[j]?.string !== same.string && !to.some((x, q) => q !== j && x?.string === same.string)) to[j] = { ...same }
+    })
+  })
   return res
 }
 

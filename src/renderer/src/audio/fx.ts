@@ -9,9 +9,19 @@ function impulse(ctx: BaseAudioContext, seconds: number): AudioBuffer {
   const b = ctx.createBuffer(2, len, ctx.sampleRate)
   for (let c = 0; c < 2; c++) {
     const d = b.getChannelData(c)
+    let seed = c ? 7919 : 104729 // the same room every time
+    const noise = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2147483648 - 1 }
+    let low = 0
     for (let i = 0; i < len; i++) {
       const t = i / len
-      d[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 2.2) * (i < 64 ? i / 64 : 1)
+      // air and walls take the highs first, so the tail gets darker
+      low += (noise() - low) * (0.75 - 0.6 * Math.min(1, t * 1.6))
+      d[i] = low * Math.exp(-6.2 * t) * Math.min(1, i / (ctx.sampleRate * 0.012))
+    }
+    // the first echoes off the walls place the instrument in a room
+    for (const [ms, g] of c ? [[7.3, 0.7], [13.1, -0.5], [19.7, 0.42], [29.3, 0.3]] : [[5.9, 0.7], [11.3, 0.52], [17.9, -0.4], [31.1, 0.3]]) {
+      const at = Math.floor((ms / 1000) * ctx.sampleRate)
+      if (at < len) d[at] += g
     }
   }
   irCache.set(key, b)

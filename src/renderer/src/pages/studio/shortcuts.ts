@@ -9,7 +9,7 @@ export const CHORD_SHORTCUT = 'Alt+C'
 
 export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
   { group: 'Playback', items: [['Space', 'Play / pause'], ['Home', 'Back to start (or loop start)'], ['L', 'Loop selected measures'], ['M', 'Metronome'], ['[ ]', 'Speed −/+ 5%']] },
-  { group: 'Note entry', items: [['A … G', 'Enter note at cursor'], [CHORD_SHORTCUT, 'Toggle Chord mode'], ['Shift A … G', 'Add note to chord'], ['0', 'Enter rest'], ['3 4 5 6 7', '16th, 8th, quarter, half, whole'], ['2', '32nd'], ['.', 'Toggle dot'], ['T', 'Toggle tie'], ['0 … 24 (tab)', 'Fret on the selected string'], ['Alt ↑ ↓ (tab)', 'Choose string']] },
+  { group: 'Note entry', items: [['A … G', 'Enter note at cursor'], [CHORD_SHORTCUT, 'Toggle Chord mode'], ['Shift A … G', 'Add note to chord'], ['0', 'Enter rest'], ['3 4 5 6 7', '16th, 8th, quarter, half, whole'], ['2', '32nd'], ['.', 'Toggle dot'], ['T', 'Toggle tie'], ['H S P R V X (guitar, bass)', 'Hammer-on, slide, palm mute, let ring, vibrato, dead note'], ['0 … 24 (tab)', 'Fret on the selected string'], ['Alt ↑ ↓ (tab)', 'Choose string']] },
   { group: 'Editing', items: [['Ctrl / Cmd S', 'Save project'], ['Shift+click a note', 'Select a range of notes on the staff'], ['Ctrl+click a note', 'Add or remove a note from the selection'], ['↑ ↓', 'Pitch up / down a semitone'], ['Ctrl ↑ ↓', 'Octave up / down'], ['← →', 'Previous / next note'], ['Ctrl ← →', 'Previous / next measure'], ['Shift ← →', 'Extend measure selection'], ['Delete', 'Delete selected notes or measures (Settings → Editor picks rest or shift back)'], ['Shift Delete', 'Delete the other way: shift back or leave a rest'], ['Drag a note', 'Move it (up/down changes pitch); Ctrl+drag copies'], ['Ctrl C / V', 'Copy / paste notes or measures'], ['Ctrl D', 'Duplicate measures'], ['Ctrl Z / Y', 'Undo / redo'], ['Ctrl Enter', 'Insert measure after']] },
   { group: 'View', items: [['Ctrl + / −', 'Zoom'], ['Ctrl 1 2 3', 'Sheet, tab, both']] }
 ]
@@ -107,6 +107,11 @@ export function useStudioKeys(enabled: boolean, onToggleLoop: () => void): void 
       if (ctrl || e.altKey) return
       if (k === '.') { handled(); st.toggleDot(); return }
       if (k.toLowerCase() === 't') { handled(); st.toggleTie(); return }
+      if (part && isFretted(part.kind) && st.sel && !e.shiftKey) {
+        const tech = ({ h: 'hammer', s: 'slide', p: 'palmMute', r: 'letRing', v: 'vibrato' } as const)[k.toLowerCase()]
+        if (tech) { handled(); st.toggleTech(tech); return }
+        if (k.toLowerCase() === 'x') { handled(); st.toggleHead('dead'); return }
+      }
       if (k.toLowerCase() === 'l') { handled(); onToggleLoop(); return }
       if (k.toLowerCase() === 'm') { handled(); player.setOptions({ metronome: !player.opts.metronome }); return }
       if (k === '[' || k === ']') { handled(); player.setOptions({ speed: Math.max(0.25, Math.min(2, +(player.opts.speed + (k === ']' ? 0.05 : -0.05)).toFixed(2))) }); return }

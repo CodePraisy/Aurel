@@ -76,7 +76,7 @@ function registerProtocol(): void {
     let file: string
     try {
       if (kind === 's') {
-        if (!/^[\w-]+$/.test(id) || rest.length !== 1 || !/^[\w-]+\.mp3$/.test(rest[0])) throw new Error('bad')
+        if (!/^[\w-]+$/.test(id) || rest.length !== 1 || !/^[\w-]+\.(mp3|wav|flac)$/.test(rest[0])) throw new Error('bad')
         file = join(paths.sounds, id, rest[0])
       } else if (kind === 'c') {
         if (!/^[\w-]+$/.test(id) || rest.length !== 1 || !/^[\w-]+\.wav$/.test(rest[0])) throw new Error('bad')
@@ -85,7 +85,7 @@ function registerProtocol(): void {
     } catch { return new Response('Forbidden', { status: 403 }) }
     if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) return new Response('Not found', { status: 404 })
     const size = fs.statSync(file).size
-    const types: Record<string, string> = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.json': 'application/json', '.jpg': 'image/jpeg', '.png': 'image/png', '.mid': 'audio/midi' }
+    const types: Record<string, string> = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.flac': 'audio/flac', '.json': 'application/json', '.jpg': 'image/jpeg', '.png': 'image/png', '.mid': 'audio/midi' }
     const type = types[extname(file).toLowerCase()] ?? 'application/octet-stream'
     const range = req.headers.get('range')
     const m = range?.match(/bytes=(\d*)-(\d*)/)

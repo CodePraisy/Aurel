@@ -1,8 +1,9 @@
 // Built-in instruments rendered with the Web Audio API. Every voice works on
 // any BaseAudioContext, so the same code drives live playback and WAV export.
-import type { InstrumentKind, Technique } from '@shared/types'
+import type { BendType, InstrumentKind, Technique } from '@shared/types'
 import { drumPiece } from '@/music/theory'
-import { packReady, playSample, loadPack } from './samples'
+import { packInUse, packReady, playSample, loadPack } from './samples'
+import { buildAmp, buildKitBus } from './amp'
 import { customSound, customSounds } from './custom'
 
 export type BuiltinSoundId = 'piano' | 'epiano' | 'organ' | 'nylon' | 'steel' | 'clean' | 'drive' | 'dist' | 'bass' | 'synthbass' | 'drums' | 'voice' | 'strings' | 'brass' | 'reed' | 'lead' | 'pad' | 'sine'
@@ -50,6 +51,10 @@ export function allSounds(): { id: SoundId; label: string; custom: boolean }[] {
 export interface NoteOpts {
   tech?: Technique[]
   bend?: number
+  bendType?: BendType
+  dead?: boolean // muted string
+  lag?: number // seconds behind the beat (strumming, human timing)
+  swell?: number // loudness factor
   slideTo?: number // semitones to glide over the note's tail
   staccato?: boolean
   accent?: boolean
@@ -271,10 +276,22 @@ function envGain(ctx: BaseAudioContext, dest: AudioNode, when: number, peak: num
 function applyPitchFx(param: AudioParam, ctx: BaseAudioContext, when: number, dur: number, o: NoteOpts): void {
   param.setValueAtTime(0, when)
   if (o.tech?.includes('bend')) {
-    param.setValueAtTime(0, when + Math.min(0.05, dur * 0.15))
-    param.linearRampToValueAtTime((o.bend ?? 2) * 100, when + Math.min(0.25, dur * 0.5))
+    const up = (o.bend ?? 2) * 100, type = o.bendType ?? 'bend'
+    const held = type === 'prebend' || type === 'prebendRelease' || type === 'release'
+    const top = held ? when : when + Math.min(0.25, dur * 0.4)
+    if (held) param.setValueAtTime(up, when)
+    else { param.setValueAtTime(0, when + Math.min(0.05, dur * 0.15)); param.linearRampToValueAtTime(up, top) }
+    if (type !== 'bend' && type !== 'prebend') {
+      const from = Math.max(top, when + dur * (type === 'release' ? 0.1 : 0.5))
+      param.setValueAtTime(up, from)
+      param.linearRampToValueAtTime(0, Math.min(when + dur, from + Math.max(0.1, Math.min(0.3, dur * 0.3))))
+    }
   }
-  if (o.slideTo) param.linearRampToValueAtTime(0, when + dur * 0.55), param.linearRampToValueAtTime(o.slideTo * 100, when + dur * 0.98)
+  if (o.tech?.includes('slideIn')) { param.setValueAtTime(-300, when); param.linearRampToValueAtTime(0, when + Math.min(0.09, dur * 0.4)) }
+  // the finger leaves late and moves quickly
+  const glide = Math.min(dur * 0.45, 0.05 + Math.abs(o.slideTo ?? 5) * 0.014)
+  const to = o.slideTo || (o.tech?.includes('slideOut') ? -5 : 0)
+  if (to) { param.setValueAtTime(0, when + dur - glide); param.linearRampToValueAtTime(to * 100, when + dur) }
   if (o.tech?.includes('vibrato') && dur > 0.15) {
     const lfo = ctx.createOscillator()
     const depth = ctx.createGain()
@@ -419,6 +436,9 @@ function voiceAah(ctx: BaseAudioContext, dest: AudioNode, pitch: number, when: n
 
 /** Per-part effect chain (e.g. amp distortion) shared by all of the part's notes. */
 export function partInsert(ctx: BaseAudioContext, sound: SoundId, out: AudioNode): AudioNode {
+  const pack = packInUse(sound)
+  if (pack === 'eguitar' || pack === 'growly') return buildAmp(ctx, sound as 'clean' | 'drive' | 'dist' | 'bass', out)
+  if (pack === 'kit') return buildKitBus(ctx, out)
   if ((sound === 'drive' || sound === 'dist') && !packReady(sound)) {
     const pre = ctx.createGain(); pre.gain.value = 3.5
     const ws = ctx.createWaveShaper(); ws.curve = driveCurve(4) as Float32Array<ArrayBuffer>; ws.oversample = '2x'
@@ -439,13 +459,18 @@ export function partInsert(ctx: BaseAudioContext, sound: SoundId, out: AudioNode
 
 /** Schedule one note. Returns a handle so live playback can cut notes on stop. */
 export function playNote(ctx: BaseAudioContext, dest: AudioNode, sound: SoundId, pitch: number, when: number, dur: number, vel: number, o: NoteOpts = {}): Voice {
-  const v = Math.max(1, Math.min(127, vel * (o.accent ? 1.18 : 1)))
-  const len = o.staccato ? Math.min(dur, Math.max(0.06, dur * 0.45)) : dur
+  const lag = Math.min(o.lag ?? 0, dur * 0.4)
+  when += lag
+  dur -= lag
+  const v = Math.max(1, Math.min(127, vel * (o.accent ? 1.18 : 1) * (o.swell ?? 1)))
+  const len = o.dead ? Math.min(dur, 0.06) : o.staccato ? Math.min(dur, Math.max(0.06, dur * 0.45)) : dur
   const amp = (v / 127) ** 1.5
   const pm = o.tech?.includes('palmMute')
-  if (sound !== 'sine' && !o.tech?.includes('harmonic')) {
+  // a harmonic arrives at its sounding pitch: a recorded string plays it, the other sounds use a pure tone
+  const recorded = ['eguitar', 'growly'].includes(packInUse(sound) ?? '')
+  if (sound !== 'sine' && (recorded || !o.tech?.includes('harmonic'))) {
     if (packReady(sound)) {
-      const h = playSample(ctx, dest, sound, pitch, when, len, v, { palmMute: pm, legato: o.legato, staccato: o.staccato })
+      const h = playSample(ctx, dest, sound, pitch, when, len, v, { palmMute: pm, legato: o.legato, staccato: o.staccato, dead: o.dead })
       if (h) {
         if (sound !== 'drums') applyPitchFx(h.src.detune, ctx, when, len, o)
         return { end: h.end, stop: (at) => { h.gain.gain.cancelScheduledValues(at); h.gain.gain.setTargetAtTime(0, at, 0.03); try { h.src.stop(at + 0.15) } catch { /* stopped */ } } }
@@ -453,7 +478,7 @@ export function playNote(ctx: BaseAudioContext, dest: AudioNode, sound: SoundId,
     } else void loadPack(sound)
   }
   if (o.tech?.includes('harmonic')) {
-    return oscVoice(ctx, dest, pitch + 12, when, Math.max(len, 1.2), v, o, { waves: [{ type: 'sine', detune: 0, gain: 1 }, { type: 'sine', detune: 0, gain: 0.15, mult: 2 }], attack: 0.003, decay: 1.6, sustain: 0.001, release: 0.6 })
+    return oscVoice(ctx, dest, pitch, when, Math.max(len, 1.2), v, o, { waves: [{ type: 'sine', detune: 0, gain: 1 }, { type: 'sine', detune: 0, gain: 0.15, mult: 2 }], attack: 0.003, decay: 1.6, sustain: 0.001, release: 0.6 })
   }
   switch (sound) {
     case 'piano': return playBuffer(ctx, dest, pianoBuf(ctx, pitch, v > 90 ? 2 : v > 55 ? 1 : 0), when, len, amp * 0.55, 0.18, 1, o)

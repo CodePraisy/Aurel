@@ -2,13 +2,13 @@ import fs from 'fs'
 import { basename, extname, join } from 'path'
 import { spawn } from 'child_process'
 import { net } from 'electron'
-import { SOUND_PACKS, packFor, noteFromName, type CustomSound, type PackStatus } from '@shared/sounds'
+import { OLD_PACKS, SOUND_PACKS, packFor, noteFromName, type CustomSound, type PackStatus } from '@shared/sounds'
 import type { Settings } from '@shared/types'
 import { getSettings, paths, setSettings } from './store'
 import type { JobCtx } from './jobs'
 
 export function packStatus(): PackStatus[] {
-  return SOUND_PACKS.map((p) => {
+  return [...SOUND_PACKS, ...OLD_PACKS].map((p) => {
     const dir = join(paths.sounds, p.id)
     const have = p.files.filter((f) => fs.existsSync(join(dir, f.file))).length
     return { id: p.id, have, total: p.files.length, ready: have === p.files.length }

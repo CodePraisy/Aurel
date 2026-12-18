@@ -86,6 +86,8 @@ function binaryDecompose(start: number, length: number, allowDotted: boolean): n
       // a dotted 32nd must not leave a sliver shorter than any note value
       if (left % (PPQ / 8) === 0 && (left - d.ticks) % (PPQ / 8) !== 0) continue
       if (d.dotted && pos % d.base !== 0 && d.base > PPQ / 2) continue
+      // a note starting inside a beat is split where the next beat begins, so the beats stay visible
+      if (pos % PPQ !== 0 && (pos % PPQ) + d.ticks > PPQ) continue
       chosen = d.ticks
       break
     }

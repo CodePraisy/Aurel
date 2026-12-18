@@ -19,7 +19,8 @@ export default function PrintView() {
       const parts = selected.filter((part) => part.kind !== "singer" || part.measures.some((m) => m.events.some((e) => !e.rest)))
       const from = params.from ?? 0
       const to = params.to ?? Infinity
-      const score = { ...p.score, chords: p.score.chords?.filter((c) => c.measure >= from && c.measure <= to).map((c) => ({ ...c, measure: c.measure - from })),
+      const shift = <T extends { measure: number }>(list?: T[]) => list?.filter((c) => c.measure >= from && c.measure <= to).map((c) => ({ ...c, measure: c.measure - from }))
+      const score = { ...p.score, sections: shift(p.score.sections), tempoChanges: shift(p.score.tempoChanges), chords: p.score.chords?.filter((c) => c.measure >= from && c.measure <= to).map((c) => ({ ...c, measure: c.measure - from })),
         parts: parts.map((x) => ({ ...x, measures: x.measures.slice(params.from ?? 0, (params.to ?? x.measures.length - 1) + 1) })) }
       await document.fonts.ready
       const el = ref.current!

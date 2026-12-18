@@ -1,12 +1,13 @@
 import {
-  Renderer, Stave, TabStave, StaveNote, TabNote, Voice, Formatter, Beam, Accidental, Dot, Articulation, Annotation,
-  StaveTie, StaveConnector, GhostNote, Bend, Vibrato, TabTie, TabSlide, Fraction, Modifier, Stroke, Tuplet,
+  Renderer, Stave, TabStave, StaveNote, Voice, Formatter, Beam, Accidental, Dot, Articulation, Annotation,
+  StaveTie, StaveConnector, GhostNote, GraceNote, GraceNoteGroup, Parenthesis, Vibrato, Fraction, Modifier, Stroke, Tuplet,
   type RenderContext, type StemmableNote, type Tickable
 } from 'vexflow'
 import type { NoteEvent, Part, Score, ViewMode } from '@shared/types'
 import { PPQ } from '@shared/types'
-import { durInfo, tripletBase, INSTRUMENTS, isFretted, spell, keyAccidentals, letterIndex, drumPiece, KEY_NAMES, WHOLE } from '@/music/theory'
+import { durInfo, tripletBase, INSTRUMENTS, isFretted, spell, keyAccidentals, letterIndex, drumPiece, KEY_NAMES, WHOLE, measureTicks, midiName } from '@/music/theory'
 import { assignTab, tuningOf, type TabPos } from '@/music/tab'
+import { drawTabRow, stepWidth, tabLanes, RHYTHM_H, STRING_GAP, type TabItem, type TabLanes } from './tab'
 
 export interface Colors { ink: string; paper: string; staff: string; faint: string; accent: string }
 
@@ -54,7 +55,6 @@ function writtenDur(ticks: number): { base: number; dotted: boolean; triplet: bo
 }
 
 const DUR_CODE: Record<number, string> = { [WHOLE]: 'w', [WHOLE / 2]: 'h', [PPQ]: 'q', [PPQ / 2]: '8', [PPQ / 4]: '16', [PPQ / 8]: '32' }
-const MIN_W: Record<string, number> = { w: 48, h: 40, q: 32, '8': 26, '16': 21, '32': 17 }
 const ART: Record<string, string> = { staccato: 'a.', accent: 'a>', tenuto: 'a-', marcato: 'a^', fermata: 'a@a' }
 
 function rows(p: Part, mode: ViewMode): ('staff' | 'tab')[] {
@@ -64,28 +64,48 @@ function rows(p: Part, mode: ViewMode): ('staff' | 'tab')[] {
   return ['staff', 'tab']
 }
 
+/** "Capo 2 · Tuning D A D G B E", or nothing for a part in standard tuning without a capo. */
+export function tabSetup(p: Part): string {
+  if (!isFretted(p.kind)) return ''
+  const tuning = tuningOf(p), usual = INSTRUMENTS[p.kind].tuning
+  const odd = !usual || usual.length !== tuning.length || usual.some((t, i) => t !== tuning[i])
+  return [p.capo ? `Capo ${p.capo}` : '', odd ? `Tuning ${[...tuning].reverse().map((t) => midiName(t).replace(/-?\d+$/, '')).join(' ')}` : ''].filter(Boolean).join(' · ')
+}
+
 function clefName(p: Part): string {
   return p.clef === 'treble8' ? 'treble' : p.clef
 }
 
-function measureMinWidth(score: Score, parts: Part[], mi: number): number {
-  let w = 0
+/** Every moment something starts in a bar, with the room it needs before the next one. */
+function measureSteps(score: Score, parts: Part[], mi: number, mode: ViewMode): { tick: number; left: number; gap: number }[] {
+  const mt = measureTicks(score.timeSig)
+  const left = new Map<number, number>()
+  const acc = keyAccidentals(score.keyFifths)
   for (const p of parts) {
-    const m = p.measures[mi]
-    if (!m) continue
-    let pw = 0
-    for (const e of m.events) {
-      const info = writtenDur(e.dur)
-      const code = DUR_CODE[info.base] ?? 'q'
-      pw += (MIN_W[code] ?? 26) + (info.dotted ? 6 : 0) + (e.notes.length > 2 ? 4 : 0) + (e.arpeggio && e.notes.length > 1 ? 12 : 0) + (e.strum ? 8 : 0)
+    const onStaff = p.kind !== 'drums' && rows(p, mode).includes('staff')
+    const shown = new Set<number>() // an accidental is written once per bar
+    for (const e of p.measures[mi]?.events ?? []) {
+      let w = (e.arpeggio && e.notes.length > 1 ? 10 : 0) + (e.strum ? 8 : 0) + (e.grace?.length ?? 0) * 10 + (e.tech?.includes('slideIn') ? 10 : 0)
+      if (onStaff) {
+        const marks = e.notes.filter((n) => { const sp = spell(n.pitch, score.keyFifths); return acc[letterIndex(sp.step)] !== sp.alter && !shown.has(n.pitch) })
+        marks.forEach((n) => shown.add(n.pitch))
+        w += Math.min(3, marks.length) * 10 // stacked accidentals take up to three columns
+      }
+      left.set(e.start, Math.max(left.get(e.start) ?? 0, w))
     }
-    w = Math.max(w, pw)
   }
-  return Math.max(70, w + 24 + (score.timeSig.num > 4 ? 8 : 0))
+  const ticks = [...left.keys()].sort((a, b) => a - b)
+  if (ticks[0] !== 0) { ticks.unshift(0); left.set(0, 0) }
+  return ticks.map((tick, i) => ({ tick, left: left.get(tick)!, gap: stepWidth((ticks[i + 1] ?? mt) - tick) }))
+}
+
+const BAR_PAD = 20 // from the bar line to the first note
+function measureMinWidth(score: Score, parts: Part[], mi: number, mode: ViewMode): number {
+  return Math.max(84, BAR_PAD + measureSteps(score, parts, mi, mode).reduce((w, x) => w + x.left + x.gap, 0))
 }
 
 function staffOverflow(part: Part, measures: number[], key: number): { above: number; below: number } {
-  if (part.kind === 'drums') return { above: 0, below: 0 }
+  if (part.kind === 'drums') return { above: 18, below: 0 } // cymbal stems
   const bass = part.clef === 'bass'
   const bottom = bass ? 2 * 7 + letterIndex('G') : 4 * 7 + letterIndex('E')
   const top = bottom + 8
@@ -115,7 +135,7 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
   const marginL = multi ? 100 : 18
   const marginR = 14
   const keyW = Math.abs(score.keyFifths) * 10
-  const headerW = (first: boolean, hasTime: boolean) => (first ? 38 + keyW + (hasTime ? 28 : 0) + 8 : 0)
+  const headerW = (first: boolean, hasTime: boolean) => (first ? 38 + (o.mode === 'tab' && parts.every((p) => isFretted(p.kind)) ? 0 : keyW) + (hasTime ? 28 : 0) + 8 : 0)
   const tabs = new Map<string, Map<string, (TabPos | null)[]>>()
   for (const p of parts) if (isFretted(p.kind)) tabs.set(p.id, assignTab(p))
 
@@ -124,9 +144,9 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
   let line: number[] = []
   let used = 0
   for (let mi = 0; mi < count; mi++) {
-    const w = (measureMinWidth(score, parts, mi) * (o.spacing ?? 1)) + headerW(line.length === 0, mi === 0)
+    const w = (measureMinWidth(score, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(line.length === 0, mi === 0)
     if (line.length && used + w > W - marginL - marginR) { systemsIdx.push(line); line = []; used = 0 }
-    used += line.length === 0 ? (measureMinWidth(score, parts, mi) * (o.spacing ?? 1)) + headerW(true, mi === 0) : w
+    used += line.length === 0 ? (measureMinWidth(score, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(true, mi === 0) : w
     line.push(mi)
   }
   if (line.length) systemsIdx.push(line)
@@ -135,24 +155,27 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
   const STAFF_H = 40
   const rowSpec = parts.flatMap((p) => rows(p, o.mode).map((k) => ({ p, k })))
   const rowGap = (k: 'staff' | 'tab', prev: 'staff' | 'tab' | null, samePart: boolean) => (prev === null ? 0 : samePart ? 34 : k === 'tab' ? 40 : 48)
-  const tabH = (p: Part) => (tuningOf(p).length - 1) * 13
+  const tabH = (p: Part) => (tuningOf(p).length - 1) * STRING_GAP
   const headerH = o.header ? 90 : 18
   const chordsOn = o.chords !== false && !!score.chords?.length
   const chordsByMeasure = new Map<number, { tick: number; name: string }[]>()
   if (chordsOn) for (const c of score.chords!) (chordsByMeasure.get(c.measure) ?? chordsByMeasure.set(c.measure, []).get(c.measure)!).push(c)
-  const systemTop = chordsOn ? 50 : 34
-  const systemBottom = 46
+  const changes = new Map((score.tempoChanges ?? []).map((c) => [c.measure, c.bpm]))
+  const sections = new Map((score.sections ?? []).map((c) => [c.measure, c.name]))
+  const labelled = (measures: number[]) => measures.some((m) => changes.has(m) || sections.has(m))
+  const systemBottom = o.mode === 'tab' && rowSpec.at(-1)?.k === 'tab' ? 26 : 46
   let y = headerH
   const layoutSystems: SystemLayout[] = []
   const systemMetrics = systemsIdx.map((measures) => {
     const top = y
-    let rowY = top + systemTop
+    let rowY = top + (chordsOn ? 50 : 34) + (labelled(measures) ? 18 : 0)
     let previous: { p: Part; k: 'staff' | 'tab'; below: number } | undefined
     const placedRows = rowSpec.map(({ p, k }) => {
-      const { above, below } = k === 'staff' ? staffOverflow(p, measures, score.keyFifths) : { above: 0, below: 0 }
+      const lanes: TabLanes = k === 'tab' ? tabLanes(p, measures, o.mode) : { y: {}, above: 0 }
+      const { above, below } = k === 'staff' ? staffOverflow(p, measures, score.keyFifths) : { above: lanes.above, below: o.mode === 'tab' ? RHYTHM_H : 0 }
       rowY += rowGap(k, previous?.k ?? null, previous?.p === p) + above + (previous?.below ?? 0)
       const h = k === 'staff' ? STAFF_H : tabH(p)
-      const placed = { p, k, y: rowY, h, above, below }
+      const placed = { p, k, y: rowY, h, above, below, lanes }
       rowY += h
       previous = placed
       return placed
@@ -191,18 +214,19 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
     ctx.setFont('Inter Variable, sans-serif', 11, 'normal')
     if (score.composer) { const cw = ctx.measureText(score.composer).width; ctx.fillText(score.composer, (W - cw) / 2, 64) }
     ctx.fillText(`♩ = ${score.tempo}`, marginL, 72)
+    const setup = multi ? '' : tabSetup(parts[0] ?? ({ kind: 'piano' } as Part))
+    if (setup) { ctx.setFont('Inter Variable, sans-serif', 12, 'bold'); ctx.fillText(setup, marginL + 64, 72) }
     ctx.restore()
   }
 
   const pendingTie = new Map<string, { note: StaveNote | null; pitches: number[] }>()
-  const pendingTab = new Map<string, { note: TabNote; kind: 'hammer' | 'slide'; pitch: number }>()
 
   systemsIdx.forEach((mis, si) => {
     const { top: sy, bottom, rows: rowYs } = systemMetrics[si]
     if (o.split && si > 0) ctx = chunk(sy, (systemMetrics[si + 1]?.top ?? totalH) - sy)
     const firstSystem = si === 0
     // widths: stretch to fill (last system only if it's at least 60% full)
-    const mins = mis.map((mi, k) => (measureMinWidth(score, parts, mi) * (o.spacing ?? 1)) + headerW(k === 0, mi === 0))
+    const mins = mis.map((mi, k) => (measureMinWidth(score, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(k === 0, mi === 0))
     const avail = W - marginL - marginR
     const total = mins.reduce((a, b) => a + b, 0)
     const last = si === systemsIdx.length - 1
@@ -224,26 +248,34 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
         if (r.k === 'tab' && rows(r.p, o.mode).length > 1) continue
         const label = r.p.group ? r.p.name.replace(/\s+(RH|LH)$/, '') : r.p.name
         if (r.p.group) { if (seenGroup.has(r.p.group)) continue; seenGroup.add(r.p.group) }
-        const short = firstSystem ? label : label.slice(0, 5) + (label.length > 5 ? '.' : '')
+        const short = firstSystem ? label : label.length > 5 ? `${label.slice(0, 5)}.${label.match(/ \d+$/)?.[0] ?? ''}` : label
         const groupRows = r.p.group ? rowYs.filter((x) => x.p.group === r.p.group) : [r]
         const mid = (groupRows[0].y + groupRows[groupRows.length - 1].y + groupRows[groupRows.length - 1].h) / 2
         ctx.fillText(short.length > 12 ? short.slice(0, 11) + '…' : short, 6, mid + 3)
+        const setup = firstSystem ? tabSetup(r.p) : ''
+        if (setup) {
+          ctx.setFont('Inter Variable, sans-serif', 9, 'normal')
+          setup.split(' · ').forEach((t, i) => ctx.fillText(t.replace('Tuning ', ''), 6, mid + 15 + i * 11))
+          ctx.setFont('Inter Variable, sans-serif', 10, 'bold')
+        }
       }
       ctx.restore()
     }
 
     let x = marginL
+    const tabItems = new Map<RowLayout, TabItem[]>()
+    const starts: number[] = [] // x of everything written in this line, in order
+    let firstX = 0
     mis.forEach((mi, k) => {
       const w = widths[k]
       const staves: (Stave | TabStave)[] = []
       rowYs.forEach((r) => {
         const isTab = r.k === 'tab'
         const st = isTab
-          ? new TabStave(x, r.y - 4 * 13, w, { num_lines: tuningOf(r.p).length, fill_style: o.colors.staff })
+          ? new TabStave(x, r.y - 4 * STRING_GAP, w, { num_lines: tuningOf(r.p).length, spacing_between_lines_px: STRING_GAP, fill_style: o.colors.staff })
           : new Stave(x, r.y - 40, w, { fill_style: o.colors.staff })
         if (k === 0) {
-          if (isTab) st.addClef('tab')
-          else {
+          if (!isTab) {
             st.addClef(clefName(r.p), 'default', r.p.clef === 'treble8' || (r.p.kind === 'bass' && r.p.clef === 'bass') ? '8vb' : undefined)
             if (r.p.kind !== 'drums') st.addKeySignature(KEY_NAMES[score.keyFifths + 7])
             if (mi === 0) st.addTimeSignature(`${score.timeSig.num}/${score.timeSig.den}`)
@@ -253,12 +285,38 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
         staves.push(st)
       })
       Stave.formatBegModifiers(staves)
+      // room for the TAB letters, set last because bar lines reset the start
+      if (k === 0) staves.forEach((st, i) => { if (rowYs[i].k === 'tab') st.setNoteStartX(Math.max(st.getNoteStartX(), x + 30)) })
       staves.forEach((st) => st.setContext(ctx).draw())
-      if (k === 0) {
+      if (rowYs.length) {
+        const top = rowYs[0]
         ctx.save()
-        ctx.setFont('Inter Variable, sans-serif', 9, 'normal')
+        ctx.setFont('Inter Variable, sans-serif', 9.5, 'bold')
         ctx.setFillStyle(o.colors.faint)
-        ctx.fillText(String(mi + 1), x, rowYs[0].y - 20)
+        ctx.openGroup('barnumber')
+        ctx.fillText(String(mi + 1), x + (k ? 2 : 0), top.y - (top.k === 'tab' ? 9 : k ? 7 : 20))
+        ctx.closeGroup()
+        if (k === 0) for (const r of rowYs) {
+          if (r.k !== 'tab') continue
+          const size = Math.min(18, r.h * 0.3)
+          ctx.setFont('Inter Variable, sans-serif', size, '800')
+          ctx.setFillStyle(o.colors.ink)
+          ;['T', 'A', 'B'].forEach((c, i) => ctx.fillText(c, x + 13 - ctx.measureText(c).width / 2, r.y + r.h / 2 + (i - 1) * size + size * 0.36))
+        }
+        // section names and tempo changes
+        const name = sections.get(mi), bpm = mi ? changes.get(mi) : undefined
+        ctx.setFillStyle(o.colors.ink)
+        let lx = x
+        const ly = top.y - top.above - (chordsOn ? 44 : top.k === 'staff' ? 36 : 28)
+        if (name) { ctx.setFont('Inter Variable, sans-serif', 13, 'bold'); ctx.fillText(name, lx, ly); lx += ctx.measureText(name).width + 14 }
+        if (bpm) { ctx.setFont('Inter Variable, sans-serif', 11, 'normal'); ctx.fillText(`♩ = ${bpm}`, lx, ly) }
+        // the tab view shows the meter too
+        if (mi === 0 && top.k === 'tab' && o.mode === 'tab') rowYs.forEach((r, ri) => {
+          if (r.k !== 'tab') return
+          const tx = x + 32, mid = r.y + r.h / 2
+          ctx.setFont('Inter Variable, sans-serif', Math.min(24, r.h * 0.42), '800')
+          ;[score.timeSig.num, score.timeSig.den].forEach((n, i) => ctx.fillText(String(n), tx + 8 - ctx.measureText(String(n)).width / 2, mid + (i ? Math.min(20, r.h * 0.4) : -2)))
+        })
         ctx.restore()
       }
       if (rowYs.length > 1) {
@@ -283,7 +341,6 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
         const m = part.measures[mi]
         if (!m) return
         const isTab = r.k === 'tab'
-        const tabMap = tabs.get(part.id)
         const accState = keyAccidentals(part.kind === 'drums' ? 0 : score.keyFifths)
         const measAcc = new Map<string, number>()
         const notes: Tickable[] = []
@@ -296,32 +353,11 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
           const dur = code + (info.dotted ? 'd' : '')
           let note: Tickable
           if (isTab) {
-            const pos = tabMap?.get(e.id)
-            if (e.rest || !pos || pos.every((p) => !p)) {
-              note = o.mode === 'tab' && e.rest ? new StaveNote({ keys: ['b/4'], duration: code + 'r' + (info.dotted ? 'd' : ''), clef: 'treble' }) : new GhostNote({ duration: dur })
-              if (o.mode === 'tab' && e.rest && info.dotted) Dot.buildAndAttach([note as StaveNote], { all: true })
-            } else {
-              const positions = pos.filter((p): p is TabPos => !!p).map((p) => ({ str: p.string, fret: e.tech?.includes('harmonic') ? `<${p.fret}>` : String(p.fret) }))
-              const tn = new TabNote({ positions, duration: dur }, o.mode === 'tab')
-              if (e.arpeggio && positions.length > 1 && o.mode === 'tab') tn.addModifier(new Stroke(e.arpeggio.direction === 'up' ? Stroke.Type.ROLL_UP : Stroke.Type.ROLL_DOWN, { all_voices: false }), 0)
-              else if (e.strum && o.strums !== false && positions.length > 1) tn.addModifier(new Stroke(e.strum === 'down' ? Stroke.Type.BRUSH_DOWN : Stroke.Type.BRUSH_UP, { all_voices: false }), 0)
-              if (info.dotted && o.mode === 'tab') Dot.buildAndAttach([tn], { all: true })
-              if (e.tech?.includes('bend')) { const b = e.bend ?? 2; tn.addModifier(new Bend(b >= 2 ? 'Full' : b === 1.5 ? '3/4' : b === 1 ? '1/2' : b === 0.5 ? '1/4' : `${b}`), 0) }
-              if (e.tech?.includes('vibrato')) tn.addModifier(new Vibrato(), 0)
-              if (e.tech?.includes('palmMute') && o.mode === 'tab') tn.addModifier(new Annotation('P.M.').setFont('Inter Variable', 9, 'normal').setVerticalJustification(Annotation.VerticalJustify.TOP), 0)
-              const prevT = pendingTab.get(part.id)
-              if (prevT) {
-                const notesPair = { first_note: prevT.note, last_note: tn, first_indices: [0], last_indices: [0] }
-                drawLater.push(() => {
-                  if (prevT.kind === 'hammer') TabTie.createHammeron(notesPair).setContext(ctx).draw()
-                  else new TabSlide(notesPair, (e.notes[0]?.pitch ?? 0) >= prevT.pitch ? TabSlide.SLIDE_UP : TabSlide.SLIDE_DOWN).setContext(ctx).draw()
-                })
-                pendingTab.delete(part.id)
-              }
-              if (e.tech?.includes('hammer')) pendingTab.set(part.id, { note: tn, kind: 'hammer', pitch: e.notes[0].pitch })
-              else if (e.tech?.includes('slide')) pendingTab.set(part.id, { note: tn, kind: 'slide', pitch: e.notes[0].pitch })
-              note = tn
-            }
+            // the numbers are drawn afterwards, line by line; here they only take their place in the bar
+            if (o.mode === 'tab' && e.rest) {
+              note = new StaveNote({ keys: ['b/4'], duration: code + 'r' + (info.dotted ? 'd' : ''), clef: 'treble' })
+              if (info.dotted) Dot.buildAndAttach([note as StaveNote], { all: true })
+            } else note = new GhostNote({ duration: dur })
           } else if (e.rest || !e.notes.length) {
             const restKey = part.clef === 'bass' ? 'd/3' : 'b/4'
             const sn = new StaveNote({ keys: [restKey], duration: code + 'r', clef: clefName(part) })
@@ -344,10 +380,17 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
                 const cur = measAcc.has(k2) ? measAcc.get(k2)! : accState[li]
                 accs.push(cur === sp.alter ? null : sp.alter === 1 ? '#' : sp.alter === -1 ? 'b' : 'n')
                 measAcc.set(k2, sp.alter)
-                return `${sp.step.toLowerCase()}/${sp.octave}`
+                return `${sp.step.toLowerCase()}/${sp.octave}${n.dead ? '/x2' : ''}`
               })
             }
             const sn = new StaveNote({ keys, duration: dur, clef: clefName(part), auto_stem: part.kind !== 'drums', stem_direction: part.kind === 'drums' ? 1 : undefined })
+            if (e.notes.some((n) => n.ghost)) { try { Parenthesis.buildAndAttach([sn]) } catch { /* no room */ } }
+            if (e.grace?.length) {
+              const small = e.grace.map((n) => { const sp = spell(n.pitch + shift, score.keyFifths); return new GraceNote({ keys: [part.kind === 'drums' ? drumPiece(n.pitch).key : `${sp.step.toLowerCase()}/${sp.octave}`], duration: e.grace!.length > 1 ? '16' : '8', slash: e.grace!.length === 1, clef: clefName(part) }) })
+              const group = new GraceNoteGroup(small, true)
+              if (small.length > 1) group.beamNotes()
+              sn.addModifier(group, 0)
+            }
             if (e.arpeggio && keys.length > 1 && part.kind !== 'drums') sn.addModifier(new Stroke(e.arpeggio.direction === 'up' ? Stroke.Type.ROLL_UP : Stroke.Type.ROLL_DOWN, { all_voices: false }), 0)
             else if (e.strum && o.strums !== false && keys.length > 1 && o.mode === 'staff' && isFretted(part.kind)) sn.addModifier(new Stroke(e.strum === 'down' ? Stroke.Type.BRUSH_DOWN : Stroke.Type.BRUSH_UP, { all_voices: false }), 0)
             accs.forEach((a, i) => { if (a) sn.addModifier(new Accidental(a), i) })
@@ -381,7 +424,7 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
         for (const group of triplets.values()) {
           try {
             const tuplet = new Tuplet(group as StaveNote[], { num_notes: 3, notes_occupied: 2, bracketed: !(group.length === 3 && group.every((n) => n instanceof StaveNote && n.getDuration() === '8')) })
-            if (!isTab || o.mode === 'tab') drawLater.push(() => tuplet.setContext(ctx).draw())
+            if (!isTab) drawLater.push(() => tuplet.setContext(ctx).draw())
           } catch (err) { console.warn('tuplet', err) }
         }
         const voice = new Voice({ num_beats: score.timeSig.num, beat_value: score.timeSig.den }).setMode(Voice.Mode.SOFT)
@@ -408,12 +451,26 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
           }
         }
       })
-      const startX = Math.max(...staves.map((s) => s.getNoteStartX()))
+      const startX = Math.max(...staves.map((s) => s.getNoteStartX())) + (mi === 0 && o.mode === 'tab' && rowYs[0]?.k === 'tab' ? 30 : 0)
       staves.forEach((s) => s.setNoteStartX(startX))
       const fmt = new Formatter()
       voices.forEach((v) => fmt.joinVoices([v]))
       const noteW = x + w - startX - 14
       try { fmt.format(voices, Math.max(20, noteW)) } catch { /* degenerate measure */ }
+      // place every note by its length in the music, the same in all parts
+      const steps = measureSteps(score, parts, mi, o.mode)
+      const fixed = steps.reduce((a, t) => a + t.left, 0), flexible = steps.reduce((a, t) => a + t.gap, 0)
+      const room = x + w - startX - 12 // VexFlow starts notes 12 px after the bar line
+      const scale = Math.max(0.35, (room - fixed) / flexible)
+      const at = new Map<number, number>()
+      let pen = 0
+      for (const t of steps) { pen += t.left; at.set(t.tick, pen); pen += t.gap * scale }
+      const contexts = fmt.getTickContexts()
+      for (const tick of contexts?.list ?? []) {
+        const c = contexts!.map[tick]
+        const px = at.get(Math.round((tick / (contexts!.resolutionMultiplier || 1)) * PPQ / 4096))
+        if (px !== undefined) c.setX(px)
+      }
       voices.forEach((v, i) => { try { v.draw(ctx, staves[i]) } catch (err) { console.warn('draw voice', err) } })
       drawLater.forEach((f) => { try { f() } catch (err) { console.warn('draw extra', err) } })
       for (const r of recorded) {
@@ -425,6 +482,11 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
           glyph.style.setProperty('--part-ink', color)
         }
         r.row.events.push({ id: r.e.id, measure: mi, start: r.e.start, dur: r.e.dur, x: nx, rest: !!r.e.rest, glyph })
+        starts.push(nx)
+        if (r.row.kind === 'tab' && !r.e.rest && r.e.notes.length) {
+          const list = tabItems.get(r.row) ?? tabItems.set(r.row, []).get(r.row)!
+          list.push({ e: r.e, pos: tabs.get(r.row.partId)?.get(r.e.id) ?? [], x: nx, measure: mi })
+        }
       }
       // chord symbols over the top row, at the note (or beat) they start on
       const chords = chordsByMeasure.get(mi)
@@ -445,8 +507,23 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
         }
         ctx.restore()
       }
+      if (k === 0) firstX = startX
       sys.measures.push({ index: mi, x, w, noteX: startX, endX: x + w })
       x += w
+    })
+
+    starts.sort((a, b) => a - b)
+    const beat = score.timeSig.den === 8 ? (score.timeSig.num % 3 === 0 ? PPQ * 1.5 : PPQ) : PPQ
+    sys.rows.forEach((row, ri) => {
+      const items = tabItems.get(row)
+      if (!items) return
+      const part = rowYs[ri].p
+      const glyphs = drawTabRow(ctx, {
+        part, items, y: row.y, x0: firstX, x1: x, lanes: rowYs[ri].lanes, mode: o.mode, strums: o.strums !== false, colors: o.colors, beat,
+        before: part.measures[mis[0] - 1]?.events.at(-1), after: part.measures[mis[mis.length - 1] + 1]?.events[0],
+        nextX: (i) => starts.find((v) => v > items[i].x + 1) ?? x
+      })
+      for (const ev of row.events) ev.glyph = glyphs.get(ev.id) ?? ev.glyph
     })
     layoutSystems.push(sys)
   })
