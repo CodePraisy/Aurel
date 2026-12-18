@@ -252,7 +252,7 @@ export default function SettingsPage({ section }: { section?: string }) {
               <h3 className="font-display text-[17px] mt-6 mb-2">Credits</h3>
               <div className="card divide-y divide-line text-[12.5px]">
                 {[...new Set(SOUND_PACKS.map((p) => p.credit))].map((c) => <div key={c} className="px-4 py-2.5 text-muted">{c}</div>)}
-                <div className="px-4 py-2.5 text-muted">Demucs (MIT) by Meta AI · Basic Pitch (Apache 2.0) by Spotify · Whisper (MIT) by OpenAI · Transkun (MIT) by Yujia Yan and Zhiyao Duan · Beat This! (MIT) by CP JKU, ONNX export by danigb · CREPE / torchcrepe (MIT) · ADTOF (CC BY-NC-SA 4.0) by Mickaël Zehren et al., PyTorch port by Xavier Riley · librosa (ISC) · VexFlow (MIT) · FFmpeg (GPL) · yt-dlp (Unlicense) · Deno (MIT) · uv (MIT)</div>
+                <div className="px-4 py-2.5 text-muted">Demucs (MIT) by Meta AI · Basic Pitch (Apache 2.0) by Spotify · Whisper (MIT) by OpenAI · Transkun (MIT) by Yujia Yan and Zhiyao Duan · Beat This! (MIT) by CP JKU, ONNX export by danigb · CREPE / torchcrepe (MIT) · ADTOF (CC BY-NC-SA 4.0) by Mickaël Zehren et al., PyTorch port by Xavier Riley · librosa (ISC) · VexFlow (MIT) · alphaTab (MPL 2.0, source at github.com/CoderLine/alphaTab) · FFmpeg (GPL) · yt-dlp (Unlicense) · Deno (MIT) · uv (MIT)</div>
               </div>
             </>
           )}

@@ -78,7 +78,7 @@ export function scoreToMidi(score: Score, o: RangeOpts = {}): Uint8Array {
   return new Uint8Array([...header, ...tracks.flat()])
 }
 
-const PROGRAM_KIND = (program: number, drums: boolean): InstrumentKind => {
+export const programKind = (program: number, drums: boolean): InstrumentKind => {
   if (drums) return 'drums'
   if (program <= 3) return 'piano'
   if (program <= 7) return 'epiano'
@@ -108,7 +108,7 @@ export function midiToScore(data: ArrayBuffer, title: string): Score {
   for (const tr of midi.tracks) {
     if (!tr.notes.length) continue
     const drums = tr.channel === 9 || tr.instrument.percussion
-    const kind = PROGRAM_KIND(tr.instrument.number, drums)
+    const kind = programKind(tr.instrument.number, drums)
     // ticks -> seconds at a fixed tempo keeps quantization in score-time
     const raw = tr.notes.map((n) => ({ s: (n.ticks * scale) / PPQ * (60 / tempo), e: ((n.ticks + n.durationTicks) * scale) / PPQ * (60 / tempo), p: n.midi, v: Math.round(n.velocity * 127) }))
     if (!drums) raw.forEach((n) => allNotes.push({ p: n.p, dur: n.e - n.s }))

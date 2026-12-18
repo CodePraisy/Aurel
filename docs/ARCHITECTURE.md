@@ -6,7 +6,7 @@ The three home-screen workflows all open the same Studio. The Studio is a notati
 
 - **Library.** SQLite index plus one folder per project (`project.json`, audio, stems, analysis). Includes search, favorites, collections, recently opened, duplicate detection (SHA-256 / YouTube ID) and portable `.aurel` files (zip).
 - **Saving and recovery.** Autosave runs 600 ms after every edit. Writes are atomic and the previous version is kept as `project.bak.json`. On startup the library re-indexes project folders, so a crash between writing a project and updating the index loses nothing.
-- **Import.** Any audio or video FFmpeg can decode, by file picker, drag-and-drop or direct URL. Plus MIDI files and YouTube (see below). Original audio is stored as 44.1 kHz WAV.
+- **Import.** Any audio or video FFmpeg can decode, by file picker, drag-and-drop or direct URL. Plus MIDI files, YouTube (see below), and Guitar Pro 3–8 and MusicXML tabs. `music/guitarpro.ts` reads tabs with alphaTab (loaded on first use) and rewrites them into the score model: repeats are played out, rhythms go onto the 32nd/triplet grid, overlapping voices merge into one, and the most common time signature is used for the whole piece. Grace notes are left out. The user is told about each simplification. Original audio is stored as 44.1 kHz WAV.
 - **Composition.** Multi-part scores (piano grand staff, guitars, bass, drums, voice, orchestral, synth). Supported:
   - Note entry by keyboard, mouse, fretboard, piano or USB MIDI keyboard.
   - Tab entry by fret number.

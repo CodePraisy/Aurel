@@ -83,6 +83,8 @@ function binaryDecompose(start: number, length: number, allowDotted: boolean): n
       if (d.dotted && !allowDotted) continue
       const grid = d.dotted ? d.base / 2 : d.base
       if (pos % grid !== 0) continue
+      // a dotted 32nd must not leave a sliver shorter than any note value
+      if (left % (PPQ / 8) === 0 && (left - d.ticks) % (PPQ / 8) !== 0) continue
       if (d.dotted && pos % d.base !== 0 && d.base > PPQ / 2) continue
       chosen = d.ticks
       break

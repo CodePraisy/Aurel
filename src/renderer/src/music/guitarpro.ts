@@ -1,0 +1,305 @@
+import { importer, midi, model, Settings } from '@coderline/alphatab/core'
+import { PPQ, type ChordSymbol, type Dynamic, type InstrumentKind, type NoteEvent, type NoteHead, type Part, type Score, type Technique, type TempoChange } from '@shared/types'
+import { programKind } from './midi'
+import { defaultPart, emptyMeasure, normalizeMeasure, uid } from './score'
+import { INSTRUMENTS, isFretted, measureTicks } from './theory'
+
+/** Guitar Pro 3-8 and MusicXML files, read with alphaTab and rewritten into Aurel's score model. */
+export interface TabImport { score: Score; warnings: string[] }
+
+const SCALE = PPQ / 960 // alphaTab counts 960 ticks per quarter
+const BINARY = PPQ / 8
+const TRIPLET = PPQ / 6
+
+interface Bar { start: number; end: number; master: model.MasterBar; tempos: { tick: number; tempo: number }[] }
+interface Raw { tick: number; end: number; notes: { head: NoteHead; tied: boolean }[]; event: Partial<NoteEvent> }
+
+/** The bars in the order they are played: repeats, endings and jumps written out. */
+function playedBars(gp: model.Score, settings: Settings): Bar[] {
+  const generator = new midi.MidiFileGenerator(gp, settings, new midi.AlphaSynthMidiFileHandler(new midi.MidiFile()))
+  generator.generate()
+  return generator.tickLookup.masterBars.map((b) => ({
+    start: b.start * SCALE, end: b.end * SCALE, master: b.masterBar,
+    tempos: b.tempoChanges.map((t) => ({ tick: t.tick * SCALE, tempo: t.tempo }))
+  }))
+}
+
+/**
+ * Fit the onsets of one beat onto 32nds or triplet 16ths, whichever is closer, keeping them apart.
+ * Returns null for onsets that do not fit (a beat holds at most eight).
+ */
+export function snapBeat(ticks: number[]): Map<number, number | null> {
+  const fit = (grid: number) => {
+    const slots = PPQ / grid
+    const pos: number[] = []
+    const kept = ticks.slice(0, slots)
+    for (const t of kept) pos.push(Math.min(slots - 1, Math.max(Math.round(t / grid), pos.length ? pos[pos.length - 1] + 1 : 0)))
+    for (let i = pos.length - 2; i >= 0; i--) pos[i] = Math.min(pos[i], pos[i + 1] - 1)
+    const cost = kept.reduce((sum, t, i) => sum + Math.abs(pos[i] * grid - t), 0) + (ticks.length - kept.length) * 1e4
+    return { grid, pos, cost }
+  }
+  const a = fit(BINARY), b = fit(TRIPLET)
+  const best = b.cost < a.cost ? b : a
+  return new Map(ticks.map((t, i) => [t, i < best.pos.length ? best.pos[i] * best.grid : null]))
+}
+
+function dynamicOf(v: model.DynamicValue): Dynamic | null {
+  const names: Partial<Record<model.DynamicValue, Dynamic>> = {
+    [model.DynamicValue.PPP]: 'pp', [model.DynamicValue.PP]: 'pp', [model.DynamicValue.P]: 'p', [model.DynamicValue.MP]: 'mp',
+    [model.DynamicValue.MF]: 'mf', [model.DynamicValue.F]: 'f', [model.DynamicValue.FF]: 'ff', [model.DynamicValue.FFF]: 'ff'
+  }
+  return names[v] ?? null
+}
+
+function kindOf(track: model.Track, staff: model.Staff): InstrumentKind {
+  if (staff.isPercussion) return 'drums'
+  if (/\b(vocals?|vox|voice|singer|singing)\b/i.test(clean(track.name))) return 'singer'
+  const program = track.playbackInfo.program
+  // banjo, sitar and friends have no kind of their own; keep their tab
+  if (staff.isStringed && program >= 104 && program <= 107) return 'acoustic-guitar'
+  return programKind(program, false)
+}
+
+function readBeat(beat: model.Beat, staff: model.Staff, fretted: boolean): Pick<Raw, 'notes' | 'event'> {
+  const tech = new Set<Technique>()
+  const art = new Set<NonNullable<NoteEvent['art']>[number]>()
+  const strings = staff.tuning.length
+  let bend = 0
+  const notes = beat.notes.map((n) => {
+    if (n.hasBend) { tech.add('bend'); bend = Math.max(bend, (n.maxBendPoint?.value ?? 0) / 2) }
+    if (n.slideOutType !== model.SlideOutType.None) tech.add('slide')
+    if (n.isHammerPullOrigin) tech.add('hammer')
+    if (n.isPalmMute) tech.add('palmMute')
+    if (n.isHarmonic) tech.add('harmonic')
+    if (n.vibrato !== model.VibratoType.None || beat.vibrato !== model.VibratoType.None) tech.add('vibrato')
+    if (n.isDead && !n.isPercussion) { tech.add('palmMute'); art.add('staccato') }
+    if (n.isStaccato) art.add('staccato')
+    if (n.accentuated === model.AccentuationType.Normal) art.add('accent')
+    if (n.accentuated === model.AccentuationType.Heavy) art.add('marcato')
+    if (n.accentuated === model.AccentuationType.Tenuto) art.add('tenuto')
+    const head: NoteHead = { pitch: Math.max(0, Math.min(127, Math.round(n.realValueWithoutHarmonic))) }
+    // alphaTab numbers strings from the lowest, Aurel from the highest
+    if (fretted && n.isStringed) { head.string = strings - n.string + 1; head.fret = n.fret }
+    // MusicXML gives the pitch as well as the fret; if they disagree, the pitch is right
+    const written = n.isStringed && n.octave >= 0 ? n.octave * 12 + n.tone - staff.transpositionPitch : head.pitch
+    if (written !== head.pitch && written >= 0 && written <= 127) return { head: { pitch: written }, tied: n.isTieDestination }
+    return { head, tied: n.isTieDestination }
+  })
+  const event: Partial<NoteEvent> = {}
+  if (tech.size) event.tech = [...tech]
+  if (bend) event.bend = bend
+  if (art.size) event.art = [...art]
+  if (beat.brushType === model.BrushType.BrushDown) event.strum = 'down'
+  if (beat.brushType === model.BrushType.BrushUp) event.strum = 'up'
+  if (beat.brushType === model.BrushType.ArpeggioUp) event.arpeggio = { direction: 'up' }
+  if (beat.brushType === model.BrushType.ArpeggioDown) event.arpeggio = { direction: 'down' }
+  return { notes, event }
+}
+
+/**
+ * A notation staff can have 5 lines and still list 6 strings (Aurel writes guitar parts this way).
+ * alphaTab sizes the tuning by the lines, so give it a line for every string.
+ */
+function fixStaffLines(data: Uint8Array): Uint8Array {
+  if (data[0] === 0x50 && data[1] === 0x4b) return data // zip: .gp or .mxl
+  const text = new TextDecoder().decode(data)
+  if (!text.includes('<staff-tuning')) return data
+  return new TextEncoder().encode(text.replace(/<staff-details[\s\S]*?<\/staff-details>/g, (block) => {
+    const strings = block.match(/<staff-tuning/g)?.length ?? 0
+    return block.replace(/<staff-lines>(\d+)<\/staff-lines>/, (all, n) => (strings > +n ? `<staff-lines>${strings}</staff-lines>` : all))
+  }))
+}
+
+export function tabToScore(data: Uint8Array, fallbackTitle: string): TabImport {
+  const settings = new Settings()
+  let gp: model.Score
+  try { gp = importer.ScoreLoader.loadScoreFromBytes(fixStaffLines(data), settings) } catch {
+    throw new Error('it is damaged, or not a Guitar Pro or MusicXML file.')
+  }
+  return fromAlphaTab(gp, settings, fallbackTitle)
+}
+
+export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle: string): TabImport {
+  const bars = playedBars(gp, settings)
+  if (!bars.length) throw new Error('This file has no bars.')
+
+  // a score has one time signature: use the one that fills most of the song
+  const meters = new Map<string, { num: number; den: number; ticks: number }>()
+  for (const b of bars) {
+    const num = b.master.timeSignatureNumerator, den = b.master.timeSignatureDenominator
+    const m = meters.get(`${num}/${den}`) ?? { num, den, ticks: 0 }
+    m.ticks += b.end - b.start
+    meters.set(`${num}/${den}`, m)
+  }
+  const main = [...meters.values()].sort((a, b) => b.ticks - a.ticks)[0]
+  const timeSig = { num: main.num, den: main.den }
+  const mt = measureTicks(timeSig)
+  // a pickup bar goes at the end of a full first measure
+  const pickup = bars[0].end - bars[0].start
+  const lead = bars[0].master.isAnacrusis && pickup < mt ? mt - pickup : 0
+  const shift = lead - bars[0].start
+  const count = Math.max(1, Math.ceil((bars[bars.length - 1].end + shift) / mt))
+
+  const lost = { grace: 0, crowded: 0, rounded: 0, voices: 0 }
+  const parts: Part[] = []
+  const chords: ChordSymbol[] = []
+
+  for (const track of gp.tracks) {
+    const made: Part[] = []
+    for (const staff of track.staves) {
+      const kind = kindOf(track, staff)
+      const fretted = isFretted(kind) && staff.isStringed
+      const raw: Raw[] = []
+      const wantChords = chords.length === 0
+      const found: ChordSymbol[] = []
+      for (const b of bars) {
+        const bar = staff.bars[b.master.index]
+        if (!bar) continue
+        let voices = 0
+        for (const voice of bar.voices) {
+          let sounding = false
+          for (const beat of voice.beats) {
+            if (beat.graceType !== model.GraceType.None) { if (beat.notes.length) lost.grace++; continue }
+            // display times are the written ones: no swing and no room taken by grace notes
+            const tick = b.start + shift + beat.displayStart * SCALE
+            if (wantChords && beat.chord?.name) found.push({ measure: Math.floor(tick / mt), tick: Math.round(tick % mt), name: clean(beat.chord.name) })
+            if (beat.isRest || !beat.notes.length) continue
+            sounding = true
+            const read = readBeat(beat, staff, fretted)
+            const dynamic = dynamicOf(beat.dynamics)
+            raw.push({ tick, end: tick + beat.displayDuration * SCALE, notes: read.notes, event: { ...read.event, ...(dynamic ? { dynamic } : {}) } })
+          }
+          if (sounding) voices++
+        }
+        if (voices > 1) lost.voices++
+      }
+      if (!raw.length) continue
+      for (const c of found) if (chords[chords.length - 1]?.name !== c.name) chords.push(c)
+
+      const part = defaultPart(kind, 0, mt, clean(track.name) || INSTRUMENTS[kind].label)
+      if (fretted) {
+        part.tuning = staff.tuning.map((t) => t - staff.transpositionPitch)
+        part.capo = staff.capo
+      } else if (kind !== 'drums') {
+        part.clef = staff.bars[0]?.clef === model.Clef.F4 ? 'bass' : 'treble'
+      }
+      part.volume = Math.max(0, Math.min(1, track.playbackInfo.volume / 16))
+      part.pan = Math.max(-1, Math.min(1, (track.playbackInfo.balance - 8) / 8))
+      part.mute = track.playbackInfo.isMute
+      part.solo = track.playbackInfo.isSolo
+      part.measures = toMeasures(raw, mt, count, lost, kind === 'drums')
+      made.push(part)
+    }
+    if (made.length === 2) {
+      const group = uid('g')
+      made.forEach((p, i) => { p.group = group; p.name += i ? ' LH' : ' RH' })
+    }
+    parts.push(...made)
+  }
+  if (!parts.length) throw new Error('This file has no notes.')
+
+  const tempos = bars.flatMap((b) => b.tempos)
+  const tempo = round1(tempos[0]?.tempo ?? gp.tempo ?? 120)
+  const byMeasure = new Map<number, number>()
+  let inside = false
+  for (const t of tempos.slice(1)) {
+    const at = (t.tick + shift) / mt
+    if (Math.abs(at - Math.round(at)) > 1e-6) inside = true
+    byMeasure.set(Math.round(at), round1(t.tempo))
+  }
+  const tempoChanges: TempoChange[] = []
+  let current = tempo
+  for (const [measure, bpm] of [...byMeasure].sort((a, b) => a[0] - b[0])) {
+    if (measure <= 0 || measure >= count || bpm === current) continue
+    tempoChanges.push({ measure, bpm })
+    current = bpm
+  }
+
+  const warnings: string[] = []
+  if (meters.size > 1) warnings.push(`The time signature changes in this song. Every bar is written in ${timeSig.num}/${timeSig.den}, so some bar lines moved.`)
+  if (bars.some((b) => b.master.tripletFeel !== model.TripletFeel.NoTripletFeel)) warnings.push('The swing feel is written and played straight.')
+  if (inside) warnings.push('Tempo changes inside a bar moved to the nearest bar line.')
+  if (lost.grace) warnings.push(`${lost.grace} grace ${lost.grace === 1 ? 'note was' : 'notes were'} left out.`)
+  if (lost.crowded) warnings.push(`${lost.crowded} very fast ${lost.crowded === 1 ? 'note was' : 'notes were'} left out.`)
+  if (lost.rounded) warnings.push('Unusual rhythms were moved to the nearest 32nd or triplet.')
+  if (lost.voices) warnings.push('Overlapping voices were combined, so some held notes are shorter.')
+
+  return {
+    score: {
+      title: clean(gp.title) || fallbackTitle, composer: clean(gp.artist) || clean(gp.music), tempo, timeSig,
+      keyFifths: Math.max(-7, Math.min(7, bars[0].master.keySignature)), parts,
+      ...(tempoChanges.length ? { tempoChanges } : {}), ...(chords.length ? { chords } : {})
+    },
+    warnings
+  }
+}
+
+/** alphaTab turns the spaces of MusicXML text into non-breaking ones. */
+const clean = (text: string) => text.replace(/\u00a0/g, ' ').trim()
+const round1 = (n: number) => Math.round(n * 10) / 10
+
+function toMeasures(raw: Raw[], mt: number, count: number, lost: { crowded: number; rounded: number }, drums: boolean): Part['measures'] {
+  // onsets first: every distinct time in a beat gets its own place on that beat's grid
+  const beats = new Map<number, Set<number>>()
+  for (const r of raw) {
+    const q = Math.floor(r.tick / PPQ + 1e-6)
+    const set = beats.get(q) ?? new Set<number>()
+    set.add(r.tick - q * PPQ)
+    beats.set(q, set)
+  }
+  const snapped = new Map<number, number | null>()
+  for (const [q, set] of beats) {
+    for (const [from, to] of snapBeat([...set].sort((a, b) => a - b))) {
+      snapped.set(q * PPQ + from, to === null ? null : q * PPQ + to)
+      if (to !== null && Math.abs(to - from) > 0.01) lost.rounded++
+    }
+  }
+  const snapEnd = (end: number): number => {
+    const known = snapped.get(end)
+    if (known) return known
+    const near = (grid: number) => Math.round(end / grid) * grid
+    return Math.abs(near(TRIPLET) - end) < Math.abs(near(BINARY) - end) ? near(TRIPLET) : near(BINARY)
+  }
+
+  const merged = new Map<number, Raw>()
+  for (const r of raw) {
+    const tick = snapped.get(r.tick)
+    if (tick === null || tick === undefined) { lost.crowded += r.notes.length; continue }
+    const end = Math.max(tick + BINARY, snapEnd(r.end))
+    const same = merged.get(tick)
+    if (!same) { merged.set(tick, { tick, end, notes: [...r.notes], event: { ...r.event } }); continue }
+    // a second voice starting at the same time joins the chord
+    same.end = Math.max(same.end, end)
+    for (const n of r.notes) if (!same.notes.some((x) => x.head.pitch === n.head.pitch)) same.notes.push(n)
+    const tech = [...new Set([...(same.event.tech ?? []), ...(r.event.tech ?? [])])]
+    const art = [...new Set([...(same.event.art ?? []), ...(r.event.art ?? [])])]
+    same.event = { ...r.event, ...same.event, ...(tech.length ? { tech } : {}), ...(art.length ? { art } : {}) }
+  }
+
+  const list = [...merged.values()].sort((a, b) => a.tick - b.tick)
+  const events: NoteEvent[][] = Array.from({ length: count }, () => [])
+  let dynamic: Dynamic | undefined
+  list.forEach((r, i) => {
+    const next = list[i + 1]
+    const end = Math.min(r.end, next?.tick ?? Infinity, count * mt)
+    const pitches = new Set(r.notes.map((n) => n.head.pitch))
+    const shared = next && next.tick === end ? next.notes.filter((n) => pitches.has(n.head.pitch)) : []
+    const tie = !drums && shared.length > 0 && shared.every((n) => n.tied)
+    const { dynamic: marked, tech, ...rest } = r.event
+    const changed = marked && marked !== dynamic ? marked : undefined
+    if (marked) dynamic = marked
+    for (let t = r.tick; t < end;) {
+      const mi = Math.floor(t / mt)
+      const stop = Math.min(end, (mi + 1) * mt)
+      const first = t === r.tick, last = stop === end
+      // slides and hammer-ons lead into the next note; everything else belongs to the attack
+      const own = tech?.filter((x) => (x === 'slide' || x === 'hammer' ? last : first))
+      events[mi].push({
+        ...(first ? rest : {}), id: uid(), start: t - mi * mt, dur: stop - t, notes: r.notes.map((n) => ({ ...n.head })), velocity: 84,
+        ...(last ? (tie ? { tie: true } : {}) : { tie: true }), ...(own?.length ? { tech: own } : {}), ...(first && changed ? { dynamic: changed } : {})
+      })
+      t = stop
+    }
+  })
+  return events.map((e) => (e.length ? normalizeMeasure({ events: e }, mt) : emptyMeasure(mt)))
+}

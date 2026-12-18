@@ -30,7 +30,8 @@ export interface AurelApi {
   }
   media: {
     pickAudio(): Promise<string | null>
-    pickMidi(): Promise<{ name: string; data: ArrayBuffer } | null>
+    /** Guitar Pro, MusicXML or MIDI; `name` keeps its extension */
+    pickScore(): Promise<{ name: string; data: ArrayBuffer } | null>
     pickModel(): Promise<string | null>
     importAudio(path: string, opts?: { allowDuplicate?: boolean }): Promise<{ jobId: string }>
     importUrl(url: string): Promise<{ jobId: string }>

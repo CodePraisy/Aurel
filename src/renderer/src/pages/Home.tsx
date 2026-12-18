@@ -2,8 +2,7 @@ import { AudioLines, Youtube, PenLine, FileMusic, Link2, PackageOpen, Cpu, Arrow
 import { useApp } from '@/store/app'
 import { api } from '@/lib/api'
 import { Artwork, cx, relTime, Modal } from '@/components/ui'
-import { midiToScore } from '@/music/midi'
-import { newProject } from '@/music/score'
+import { pickScoreFile } from '@/lib/importScore'
 import { openContextMenu } from '@/components/menu'
 import { itemMenu, createMenu, renameProject, type LibraryActions } from './libraryMenu'
 import { useState } from 'react'
@@ -14,16 +13,6 @@ export default function Home() {
   const recent = [...library].sort((a, b) => (b.opened || b.updated) - (a.opened || a.updated)).slice(0, 6)
 
   const pickAudio = async () => { const p = await api.media.pickAudio(); if (p) void importFile(p) }
-  const importMidi = async () => {
-    const f = await api.media.pickMidi()
-    if (!f) return
-    try {
-      const p = newProject(midiToScore(f.data, f.name), 'composition')
-      await api.project.create(p)
-      await refreshLibrary()
-      go({ name: 'studio', projectId: p.id })
-    } catch (e) { toast(`Could not read MIDI: ${(e as Error).message}`, 'error') }
-  }
   const openPortable = async () => {
     try { const id = await api.library.importPortable(); if (id) { await refreshLibrary(); go({ name: 'studio', projectId: id }) } } catch (e) { toast((e as Error).message, 'error') }
   }
@@ -63,7 +52,7 @@ export default function Home() {
         </section>
 
         <div className="flex items-center gap-2 mt-4">
-          <button className="btn-ghost" onClick={importMidi}><FileMusic size={15} /> Import MIDI</button>
+          <button className="btn-ghost" title="Guitar Pro, MusicXML or MIDI" onClick={() => void pickScoreFile()}><FileMusic size={15} /> Import tab or MIDI</button>
           <button className="btn-ghost" onClick={() => setDialog('url')}><Link2 size={15} /> Audio from URL</button>
           <button className="btn-ghost" onClick={openPortable}><PackageOpen size={15} /> Open .aurel project</button>
           <div className="flex-1" />

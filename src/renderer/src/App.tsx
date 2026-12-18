@@ -17,6 +17,7 @@ import SettingsPage from '@/pages/Settings'
 import Studio from '@/pages/Studio'
 import { NewCompositionDialog, YouTubeDialog, UrlDialog } from '@/pages/Dialogs'
 import { UpdateDialog } from '@/pages/UpdateDialog'
+import { importScoreFile, isScoreFile } from '@/lib/importScore'
 import { installSpatialNav } from '@/lib/spatialNav'
 
 export default function App() {
@@ -149,6 +150,7 @@ export default function App() {
       depth = 0
       setDragging(false)
       for (const f of Array.from(e.dataTransfer?.files ?? [])) {
+        if (isScoreFile(f.name)) { void f.arrayBuffer().then((data) => importScoreFile(f.name, data)); continue }
         const p = api.media.pathForFile(f)
         if (p) void importFile(p)
       }
@@ -217,7 +219,7 @@ export default function App() {
           <div className="border-2 border-dashed border-accent/70 rounded-2xl px-16 py-12 text-center">
             <FileAudio size={34} className="mx-auto text-accent mb-3" />
             <div className="font-display text-xl">Drop to import</div>
-            <div className="text-muted mt-1">Audio or video files</div>
+            <div className="text-muted mt-1">Audio, video, Guitar Pro, MusicXML or MIDI files</div>
           </div>
         </div>
       )}

@@ -232,11 +232,11 @@ function registerIpc(): void {
     const r = await dialog.showOpenDialog(main!, { title: 'Choose a fine-tuned note model', properties: ['openFile'], filters: [{ name: 'PyTorch checkpoint', extensions: ['pt', 'pth', 'ckpt'] }] })
     return r.canceled ? null : r.filePaths[0]
   })
-  h('media:pickMidi', async () => {
-    const r = await dialog.showOpenDialog(main!, { properties: ['openFile'], filters: [{ name: 'MIDI', extensions: ['mid', 'midi'] }] })
+  h('media:pickScore', async () => {
+    const r = await dialog.showOpenDialog(main!, { properties: ['openFile'], filters: [{ name: 'Tabs & scores', extensions: ['gp', 'gp3', 'gp4', 'gp5', 'gpx', 'musicxml', 'mxl', 'xml', 'mid', 'midi'] }] })
     if (r.canceled || !r.filePaths[0]) return null
     const b = fs.readFileSync(r.filePaths[0])
-    return { name: basename(r.filePaths[0]).replace(/\.midi?$/i, ''), data: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) }
+    return { name: basename(r.filePaths[0]), data: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) }
   })
   h('media:importAudio', (_e, path: string, opts?: { allowDuplicate?: boolean }) => ({ jobId: startJob('import', (ctx) => importAudioJob(ctx, path, !!opts?.allowDuplicate)) }))
   h('media:importUrl', (_e, url: string) => ({ jobId: startJob('import', (ctx) => importUrlJob(ctx, url)) }))

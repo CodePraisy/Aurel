@@ -53,7 +53,7 @@ Download `Aurel-0.6.3-Windows-x64-Portable.exe` and run it from any folder or a 
 
 ## Features
 
-- **Import:** MP3, WAV, FLAC, M4A, OGG and video files, by drag-and-drop or file picker. You can also import from a YouTube link, a direct URL, or a MIDI file.
+- **Import:** MP3, WAV, FLAC, M4A, OGG and video files, by drag-and-drop or file picker. You can also import from a YouTube link, a direct URL, a MIDI file, or a tab: Guitar Pro 3–8 (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`) and MusicXML. Tabs keep every track with its strings, frets, tuning, capo, techniques and tempo changes, and repeats are written out. A score has one time signature, so if the song changes meter some bar lines move; Aurel tells you when it had to simplify something.
 - **Transcription:** separates the instruments (BS-RoFormer on an NVIDIA GPU, Demucs otherwise), finds every beat and bar line, and uses a model made for each instrument (piano and guitar, bass, singing, drums). The parts are checked against each other, chord symbols and the key are found, and notes are written on the band's own beat with the simplest rhythm that fits, including triplets, strum directions, bends, slides and vibrato. Choose Fast, Balanced or Best, and how many notes to keep, in **Settings → Transcription**.
 - **Practice:** speed from 25% to 200% with pitch preserved, saved loops, a gradual tempo trainer, metronome and count-in, transposition, a follow-along cursor, and an **Original / Transcription** playback switch.
 - **Notation editor:** multi-part scores, tab, drum step grid, chords with adjustable arpeggio direction and spacing, articulations and techniques, alternate tunings and capo, and 200-step undo. Enter notes with the keyboard, the mouse, an on-screen piano or fretboard, or a USB MIDI keyboard.
@@ -282,7 +282,7 @@ To rebuild the VST3 helper (`build/vst-host/aurel-vst-host.exe`), run `powershel
 
 ### How it works
 
-- **One score model** is used for every project. MIDI and MusicXML are export formats generated from it.
+- **One score model** is used for every project. MIDI, MusicXML and Guitar Pro files are converted into it, and MIDI and MusicXML are exported from it.
 - **Real-time plug-ins.** Each part that uses VST3 plug-ins has its own host process, which stays loaded while the piece is open. The audio clock is the only clock: every note and audio block carries the exact sample frame it belongs to. That keeps plug-in tracks in sync with the metronome and the other parts through pause, seek and loops, and plug-in latency is compensated. Export uses the same host code.
 - **Security.** The renderer has no Node access. A typed preload API is the only bridge, file access is confined to project folders, and the packaged app has a strict content security policy.
 

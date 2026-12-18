@@ -3,8 +3,8 @@ import type { LibraryEntry } from '@shared/types'
 import type { MenuEntry } from '@/components/menu'
 import { useApp } from '@/store/app'
 import { api } from '@/lib/api'
-import { midiToScore } from '@/music/midi'
-import { newProject, uid } from '@/music/score'
+import { pickScoreFile } from '@/lib/importScore'
+import { uid } from '@/music/score'
 import { youtubeSourceLink } from '@shared/youtube'
 import { copyLink } from '@/lib/clipboard'
 
@@ -52,14 +52,7 @@ export function createMenu(a: LibraryActions): MenuEntry[] {
     { label: 'New composition', icon: <PenLine size={14} />, onClick: () => st.setDialog('new') },
     { label: 'Import audio…', icon: <AudioLines size={14} />, onClick: async () => { const p = await api.media.pickAudio(); if (p) void st.importFile(p) } },
     { label: 'Import from YouTube…', icon: <Youtube size={14} />, onClick: () => st.setDialog('youtube') },
-    { label: 'Import MIDI…', icon: <FileMusic size={14} />, onClick: async () => {
-      const f = await api.media.pickMidi()
-      if (!f) return
-      const p = newProject(midiToScore(f.data, f.name), 'composition')
-      await api.project.create(p)
-      await st.refreshLibrary()
-      st.go({ name: 'studio', projectId: p.id })
-    } },
+    { label: 'Import tab or MIDI…', icon: <FileMusic size={14} />, onClick: () => void pickScoreFile() },
     { separator: true },
     { label: 'New collection…', icon: <FolderPlus size={14} />, onClick: () => a.newCollection() }
   ]
