@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest'
 import { Midi } from '@tonejs/midi'
 import { decompose, spell, measureTicks, pitchFromLetter, WHOLE } from '@/music/theory'
 import { emptyMeasure, overwrite, newScore, newProject, flattenPart, tempoMap, normalizeMeasure, rippleDelete, moveEvent, diatonicShift, partTimeline, defaultPart } from '@/music/score'
+import { barMap } from '@/music/bars'
 import { assignTab, positionsFor, suggestTuning } from '@/music/tab'
 import { quantizeNotes, onsetsToMeasures, detectKey, analysisToScore } from '@/music/quantize'
 import { scoreToMidi, midiToScore } from '@/music/midi'
@@ -15,6 +16,7 @@ import { encodeWav } from '@/music/wav'
 import { PPQ } from '@shared/types'
 
 const MT = measureTicks({ num: 4, den: 4 })
+const BARS = barMap({ timeSig: { num: 4, den: 4 } })
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0)
 
 function wellFormed(xml: string): boolean {
@@ -276,11 +278,11 @@ describe('shift back and drag', () => {
     pitches.forEach((p, i) => { m = overwrite(m, MT, { notes: [{ pitch: p }], velocity: 90 }, i * PPQ, PPQ).measure })
     return m
   }
-  const notes = (part: ReturnType<typeof defaultPart>) => partTimeline(part, MT).map((x) => [x.at, x.e.notes[0].pitch, x.e.dur])
+  const notes = (part: ReturnType<typeof defaultPart>) => partTimeline(part, BARS).map((x) => [x.at, x.e.notes[0].pitch, x.e.dur])
   it('pulls later notes back across the barline, keeping the bar count', () => {
     const part = defaultPart('piano', 2, MT)
     part.measures = [bar([60, 62, 64, 65]), bar([67, 69, 71, 72])]
-    rippleDelete(part, MT, new Set([part.measures[0].events[1].id]))
+    rippleDelete(part, BARS, new Set([part.measures[0].events[1].id]))
     expect(part.measures.length).toBe(2)
     expect(notes(part).map((n) => n[1])).toEqual([60, 64, 65, 67, 69, 71, 72])
     expect(part.measures[0].events.map((e) => e.notes[0]?.pitch)).toEqual([60, 64, 65, 67])
@@ -291,7 +293,7 @@ describe('shift back and drag', () => {
     part.measures = [bar([60]), emptyMeasure(MT)]
     const id = part.measures[0].events[0].id
     part.measures[0] = overwrite(part.measures[0], MT, { id, notes: [{ pitch: 60 }], velocity: 90 }, 0, PPQ * 2).measure
-    moveEvent(part, MT, id, MT - PPQ, { steps: 1, keyFifths: 0 })
+    moveEvent(part, BARS, id, MT - PPQ, { steps: 1, keyFifths: 0 })
     const t = notes(part)
     expect(t).toEqual([[MT - PPQ, 62, PPQ], [MT, 62, PPQ]])
     expect(part.measures[0].events.find((e) => !e.rest)!.tie).toBe(true)
@@ -300,7 +302,7 @@ describe('shift back and drag', () => {
   it('copy keeps the original; moving onto a note replaces it', () => {
     const part = defaultPart('piano', 1, MT)
     part.measures = [bar([60, 62])]
-    moveEvent(part, MT, part.measures[0].events[0].id, PPQ, { copy: true })
+    moveEvent(part, BARS, part.measures[0].events[0].id, PPQ, { copy: true })
     expect(notes(part)).toEqual([[0, 60, PPQ], [PPQ, 60, PPQ]])
   })
   it('steps follow the key signature', () => {

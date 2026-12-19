@@ -16,6 +16,7 @@ import TuningEditor from './TuningEditor'
 import InstrumentColor from './InstrumentColor'
 import { instrumentAccent } from '@/music/instrumentColor'
 import { api } from '@/lib/api'
+import { copyNotes, partUnit } from '@/lib/daw'
 
 /** Each instrument family has its own colour (a hue), used for its icon tile and track stripe. */
 export const FAMILY_HUE: Record<string, number> = { keys: 268, guitar: 28, bass: 160, drums: 352, voice: 312, synth: 196, strings: 48, brass: 40, woodwinds: 96 }
@@ -127,6 +128,7 @@ export default function PartsPanel({ project }: { project: Project }) {
     { label: p.mute ? 'Unmute' : 'Mute', onClick: () => st.updatePart(p.id, { mute: !p.mute }) },
     { label: p.solo ? 'Unsolo' : 'Solo', onClick: () => toggleSolo(p) },
     { separator: true },
+    { label: 'Copy notes for FL Studio / DAW', icon: <Copy size={14} />, onClick: () => void copyNotes(project, partUnit(project.score, p.id)) },
     { label: 'Duplicate', icon: <Copy size={14} />, onClick: () => st.edit((sc) => {
       const i = sc.parts.findIndex((x) => x.id === p.id)
       const group = p.group ? uid('g') : undefined

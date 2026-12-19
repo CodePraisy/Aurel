@@ -60,7 +60,7 @@ export interface TabRowInput {
   mode: ViewMode
   strums: boolean
   colors: Colors
-  beat: number // ticks in a beam group
+  beat: (measure: number) => number // ticks in a beam group
   /** x of the first thing written after each item, for markings that span time */
   nextX: (i: number) => number
 }
@@ -277,7 +277,7 @@ function drawRhythm(ctx: RenderContext, r: TabRowInput, bottom: number,
     if (e.dynamic) text(e.dynamic, x, y1 + 18, 13, 'bold', 'center', 'italic')
   })
   // groups of neighbouring short notes inside one beat
-  const beatOf = (i: number) => r.items[i].measure * 1e4 + Math.floor(r.items[i].e.start / r.beat)
+  const beatOf = (i: number) => r.items[i].measure * 1e4 + Math.floor(r.items[i].e.start / r.beat(r.items[i].measure))
   const touching = (i: number) => r.items[i].measure === r.items[i + 1].measure && r.items[i].e.start + r.items[i].e.dur === r.items[i + 1].e.start
   for (let i = 0; i < r.items.length;) {
     let j = i

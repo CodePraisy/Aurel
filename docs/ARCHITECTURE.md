@@ -6,7 +6,7 @@ The three home-screen workflows all open the same Studio. The Studio is a notati
 
 - **Library.** SQLite index plus one folder per project (`project.json`, audio, stems, analysis). Includes search, favorites, collections, recently opened, duplicate detection (SHA-256 / YouTube ID) and portable `.aurel` files (zip).
 - **Saving and recovery.** Autosave runs 600 ms after every edit. Writes are atomic and the previous version is kept as `project.bak.json`. On startup the library re-indexes project folders, so a crash between writing a project and updating the index loses nothing.
-- **Import.** Any audio or video FFmpeg can decode, by file picker, drag-and-drop or direct URL. Plus MIDI files, YouTube (see below), and Guitar Pro 3–8 and MusicXML tabs. `music/guitarpro.ts` reads tabs with alphaTab (loaded on first use) and rewrites them into the score model: repeats are played out, rhythms go onto the 32nd/triplet grid, overlapping voices merge into one, and the most common time signature is used for the whole piece. Grace notes, dead and ghost notes, let ring, bend shapes, pick strokes, text and section names are kept. The user is told about each simplification. Original audio is stored as 44.1 kHz WAV.
+- **Import.** Any audio or video FFmpeg can decode, by file picker, drag-and-drop or direct URL. Plus MIDI files, YouTube (see below), and Guitar Pro 3–8 and MusicXML tabs. `music/guitarpro.ts` reads tabs with alphaTab (loaded on first use) and rewrites them into the score model: repeats are played out, rhythms go onto the 32nd/triplet grid, overlapping voices merge into one, and every bar keeps its time signature. Grace notes, dead and ghost notes, let ring, bend shapes, pick strokes, text and section names are kept. The user is told about each simplification. Original audio is stored as 44.1 kHz WAV.
 - **Composition.** Multi-part scores (piano grand staff, guitars, bass, drums, voice, orchestral, synth). Supported:
   - Note entry by keyboard, mouse, fretboard, piano or USB MIDI keyboard.
   - Tab entry by fret number.
@@ -17,7 +17,7 @@ The three home-screen workflows all open the same Studio. The Studio is a notati
   - Tab is engraved by `notation/tab.ts`. VexFlow only supplies the horizontal positions, from `stepWidth`, which gives each note room according to its length.
   - Copy, paste, duplicate, transpose, insert or delete measures.
   - Undo/redo (200 steps).
-  - Time signature, key and tempo changes.
+  - Time signature, key and tempo changes. The time signature can change at any bar (`score.timeSigChanges`), so bars differ in length: `music/bars.ts` maps bars to ticks, and no code may multiply a bar number by one bar length. Changing it keeps every note at its time and moves the bar lines.
 - **Views.** Sheet, tab, or both, for one part or the full score. Zoom.
 - **Playback.** The transport is synced across MIDI parts and isolated audio stems. Features:
   - Mute, solo, volume and pan per part.
@@ -49,6 +49,8 @@ The three home-screen workflows all open the same Studio. The Studio is a notati
   - MIDI, MusicXML (with string/fret data), PDF and ASCII tab.
   - Scope: whole song, a measure, a range, one instrument, or every instrument separately.
   - Sample rate, bit depth, mono/stereo, normalization and release tail.
+  - **Drag and copy to a DAW** (`main/daw.ts`, `lib/daw.ts`): notes go on the clipboard as `Standard MIDI File`, or out of the window as a file through Electron's `startDrag`. One instrument is a type 0 file; the whole song is type 1. Audio is rendered first and kept in `Music/Aurel/<song>`, because a DAW project points at the file.
+  - **Detached export panel** (`main/exportWindow.ts`, `pages/ExportWindow.tsx`, page `#export`): the same `ExportDialog` in its own window. It reads the saved project, and reloads it when the main window saves or a setting changes. It closes with the main window.
   - **Export to DAW** folder: full mix, aligned stems, per-part MIDI, multitrack MIDI, MusicXML, PDF and a README.
 - **UI.** Dark, Light and Sakura themes; accent colours; resizable panels; keyboard shortcuts; reduced-motion option.
 

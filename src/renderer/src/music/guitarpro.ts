@@ -3,6 +3,7 @@ import { PPQ, type ChordSymbol, type Dynamic, type InstrumentKind, type NoteEven
 import { programKind } from './midi'
 import { defaultPart, emptyMeasure, normalizeMeasure, tiedPiece, uid } from './score'
 import { INSTRUMENTS, isFretted, measureTicks } from './theory'
+import { barMap, setBarSigs, sigForTicks, type BarMap, type BarSig } from './bars'
 
 /** Guitar Pro 3-8 and MusicXML files, read with alphaTab and rewritten into Aurel's score model. */
 export interface TabImport { score: Score; warnings: string[] }
@@ -150,23 +151,18 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
   const bars = playedBars(gp, settings)
   if (!bars.length) throw new Error('This file has no bars.')
 
-  // a score has one time signature: use the one that fills most of the song
-  const meters = new Map<string, { num: number; den: number; ticks: number }>()
-  for (const b of bars) {
-    const num = b.master.timeSignatureNumerator, den = b.master.timeSignatureDenominator
-    const m = meters.get(`${num}/${den}`) ?? { num, den, ticks: 0 }
-    m.ticks += b.end - b.start
-    meters.set(`${num}/${den}`, m)
-  }
-  const main = [...meters.values()].sort((a, b) => b.ticks - a.ticks)[0]
-  const timeSig = { num: main.num, den: main.den }
-  const mt = measureTicks(timeSig)
+  const sigOf = (b: Bar) => ({ num: b.master.timeSignatureNumerator, den: b.master.timeSignatureDenominator })
   // a short first bar is a pickup, marked as one or not: it goes at the end of a full first measure
-  const pickup = bars[0].end - bars[0].start
-  const lead = pickup < mt ? mt - pickup : 0
-  if (lead && bars.slice(1).every((b) => b.master.timeSignatureNumerator === main.num && b.master.timeSignatureDenominator === main.den)) meters.clear()
+  const lead = Math.max(0, measureTicks(sigOf(bars[0])) - (bars[0].end - bars[0].start))
   const shift = lead - bars[0].start
-  const count = Math.max(1, Math.ceil((bars[bars.length - 1].end + shift) / mt))
+  // every bar keeps its own time signature; one that is not full (a repeated pickup) is written as long as it plays
+  const meter: Pick<Score, 'timeSig' | 'timeSigChanges'> = { timeSig: sigOf(bars[0]) }
+  setBarSigs(meter, bars.map((b, i): BarSig => {
+    const sig = sigOf(b), ticks = Math.round(b.end - b.start)
+    return i === 0 || ticks === measureTicks(sig) ? sig : sigForTicks(ticks, sig)
+  }))
+  const map = barMap(meter)
+  const count = bars.length
 
   const lost = { grace: 0, crowded: 0, rounded: 0, voices: 0 }
   const parts: Part[] = []
@@ -191,7 +187,7 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
             if (beat.graceType !== model.GraceType.None) { for (const n of beat.notes) grace.push(headOf(n, staff, fretted)); continue }
             // display times are the written ones: no swing and no room taken by grace notes
             const tick = b.start + shift + beat.displayStart * SCALE
-            if (wantChords && beat.chord?.name) found.push({ measure: Math.floor(tick / mt), tick: Math.round(tick % mt), name: clean(beat.chord.name) })
+            if (wantChords && beat.chord?.name) found.push({ measure: map.barAt(tick), tick: Math.round(tick - map.startOf(map.barAt(tick))), name: clean(beat.chord.name) })
             if (beat.isRest || !beat.notes.length) { lost.grace += grace.length; grace = []; continue }
             sounding = true
             const read = readBeat(beat, staff, fretted)
@@ -206,7 +202,7 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
       if (!raw.length) continue
       for (const c of found) if (chords[chords.length - 1]?.name !== c.name) chords.push(c)
 
-      const part = defaultPart(kind, 0, mt, clean(track.name) || INSTRUMENTS[kind].label)
+      const part = defaultPart(kind, 0, map, clean(track.name) || INSTRUMENTS[kind].label)
       if (fretted && PROGRAM_SOUND[track.playbackInfo.program]) part.sound = PROGRAM_SOUND[track.playbackInfo.program]
       if (fretted) {
         part.tuning = staff.tuning.map((t) => t - staff.transpositionPitch)
@@ -218,7 +214,7 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
       part.pan = Math.max(-1, Math.min(1, (track.playbackInfo.balance - 8) / 8))
       part.mute = track.playbackInfo.isMute
       part.solo = track.playbackInfo.isSolo
-      part.measures = toMeasures(raw, mt, count, lost, kind === 'drums')
+      part.measures = toMeasures(raw, map, count, lost, kind === 'drums')
       made.push(part)
     }
     if (made.length === 2) {
@@ -235,9 +231,10 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
   const byMeasure = new Map<number, number>()
   let inside = false
   for (const t of tempos.slice(1)) {
-    const at = (t.tick + shift) / mt
-    if (Math.abs(at - Math.round(at)) > 1e-6) inside = true
-    byMeasure.set(Math.round(at), round1(t.tempo))
+    const tick = t.tick + shift, m = map.barAt(tick + 1e-6)
+    const part = (tick - map.startOf(m)) / map.ticksAt(m)
+    if (part > 1e-6) inside = true
+    byMeasure.set(part > 0.5 ? m + 1 : m, round1(t.tempo))
   }
   const tempoChanges: TempoChange[] = []
   let current = tempo
@@ -250,11 +247,10 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
   const sections: Section[] = []
   for (const b of bars) {
     const name = clean(b.master.section?.text || b.master.section?.marker || '')
-    if (name) sections.push({ measure: Math.max(0, Math.floor((b.start + shift) / mt)), name })
+    if (name) sections.push({ measure: Math.max(0, map.barAt(b.start + shift)), name })
   }
 
   const warnings: string[] = []
-  if (meters.size > 1) warnings.push(`The time signature changes in this song. Every bar is written in ${timeSig.num}/${timeSig.den}, so some bar lines moved.`)
   if (bars.some((b) => b.master.tripletFeel !== model.TripletFeel.NoTripletFeel)) warnings.push('The swing feel is written and played straight.')
   if (inside) warnings.push('Tempo changes inside a bar moved to the nearest bar line.')
   if (lost.grace) warnings.push(`${lost.grace} grace ${lost.grace === 1 ? 'note was' : 'notes were'} left out.`)
@@ -264,7 +260,7 @@ export function fromAlphaTab(gp: model.Score, settings: Settings, fallbackTitle:
 
   return {
     score: {
-      title: clean(gp.title) || fallbackTitle, composer: clean(gp.artist) || clean(gp.music), tempo, timeSig,
+      title: clean(gp.title) || fallbackTitle, composer: clean(gp.artist) || clean(gp.music), tempo, ...meter,
       keyFifths: Math.max(-7, Math.min(7, bars[0].master.keySignature)), parts,
       ...(tempoChanges.length ? { tempoChanges } : {}), ...(chords.length ? { chords } : {}), ...(sections.length ? { sections } : {})
     },
@@ -277,33 +273,39 @@ function spreadGuitars(parts: Part[]): void {
   if (parts.some((p) => p.pan)) return
   const guitars = parts.filter((p) => INSTRUMENTS[p.kind].family === 'guitar')
   if (guitars.length < 2) return
-  guitars.forEach((p, i) => { p.pan = i >= 2 && i === guitars.length - 1 && i % 2 === 0 ? 0 : i % 2 ? 0.55 : -0.55 })
+  // Clean and driven versions of a part often alternate. Keep simultaneous
+  // guitars on opposite sides even when the file groups tracks by player.
+  const ordered = [...guitars].sort((a, b) => a.kind.localeCompare(b.kind))
+  ordered.forEach((p, i) => { p.pan = i >= 2 && i === guitars.length - 1 && i % 2 === 0 ? 0 : i % 2 ? 0.55 : -0.55 })
 }
 
 /** alphaTab turns the spaces of MusicXML text into non-breaking ones. */
 const clean = (text: string) => text.replace(/\u00a0/g, ' ').trim()
 const round1 = (n: number) => Math.round(n * 10) / 10
 
-function toMeasures(raw: Raw[], mt: number, count: number, lost: { crowded: number; rounded: number }, drums: boolean): Part['measures'] {
+function toMeasures(raw: Raw[], bars: BarMap, count: number, lost: { crowded: number; rounded: number }, drums: boolean): Part['measures'] {
+  // quarters are counted from the bar line: after a 5/8 or 7/8 bar they no longer fall on whole quarters of the song
+  const quarterOf = (tick: number) => { const start = bars.startOf(bars.barAt(tick + 1e-6)); return start + Math.floor((tick - start) / PPQ + 1e-6) * PPQ }
   // onsets first: every distinct time in a beat gets its own place on that beat's grid
   const beats = new Map<number, Set<number>>()
   for (const r of raw) {
-    const q = Math.floor(r.tick / PPQ + 1e-6)
+    const q = quarterOf(r.tick)
     const set = beats.get(q) ?? new Set<number>()
-    set.add(r.tick - q * PPQ)
+    set.add(r.tick - q)
     beats.set(q, set)
   }
   const snapped = new Map<number, number | null>()
   for (const [q, set] of beats) {
     for (const [from, to] of snapBeat([...set].sort((a, b) => a - b))) {
-      snapped.set(q * PPQ + from, to === null ? null : q * PPQ + to)
+      snapped.set(q + from, to === null ? null : q + to)
       if (to !== null && Math.abs(to - from) > 0.01) lost.rounded++
     }
   }
   const snapEnd = (end: number): number => {
     const known = snapped.get(end)
     if (known) return known
-    const near = (grid: number) => Math.round(end / grid) * grid
+    const q = quarterOf(end)
+    const near = (grid: number) => q + Math.round((end - q) / grid) * grid
     return Math.abs(near(TRIPLET) - end) < Math.abs(near(BINARY) - end) ? near(TRIPLET) : near(BINARY)
   }
 
@@ -327,7 +329,7 @@ function toMeasures(raw: Raw[], mt: number, count: number, lost: { crowded: numb
   let dynamic: Dynamic | undefined
   list.forEach((r, i) => {
     const next = list[i + 1]
-    const end = Math.min(r.end, next?.tick ?? Infinity, count * mt)
+    const end = Math.min(r.end, next?.tick ?? Infinity, bars.startOf(count))
     const pitches = new Set(r.notes.map((n) => n.head.pitch))
     const shared = next && next.tick === end ? next.notes.filter((n) => pitches.has(n.head.pitch)) : []
     const tie = !drums && shared.length > 0 && shared.every((n) => n.tied)
@@ -335,15 +337,15 @@ function toMeasures(raw: Raw[], mt: number, count: number, lost: { crowded: numb
     const changed = marked && marked !== dynamic ? marked : undefined
     if (marked) dynamic = marked
     for (let t = r.tick; t < end;) {
-      const mi = Math.floor(t / mt)
-      const stop = Math.min(end, (mi + 1) * mt)
+      const mi = bars.barAt(t)
+      const stop = Math.min(end, bars.startOf(mi + 1))
       const first = t === r.tick, last = stop === end
       events[mi].push(tiedPiece({
-        ...rest, id: uid(), start: t - mi * mt, dur: stop - t, written: true, notes: r.notes.map((n) => ({ ...n.head })), velocity: 84,
+        ...rest, id: uid(), start: t - bars.startOf(mi), dur: stop - t, written: true, notes: r.notes.map((n) => ({ ...n.head })), velocity: 84,
         ...(tie ? { tie: true } : {}), ...(changed ? { dynamic: changed } : {})
       }, first, last))
       t = stop
     }
   })
-  return events.map((e) => (e.length ? normalizeMeasure({ events: e }, mt) : emptyMeasure(mt)))
+  return events.map((e, i) => (e.length ? normalizeMeasure({ events: e }, bars.ticksAt(i)) : emptyMeasure(bars.ticksAt(i))))
 }

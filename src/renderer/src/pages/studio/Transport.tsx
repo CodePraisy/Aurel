@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bookmark, Play, Pause, Square, Repeat, Timer, Gauge, Music4, TrendingUp, BookmarkPlus, Trash2, SkipBack, ArrowUpDown, Loader2, ChevronDown, AlertTriangle } from 'lucide-react'
 import type { Listen, Project, Section } from '@shared/types'
 import { player } from '@/audio/player'
 import { useProject } from '@/store/project'
 import { useApp } from '@/store/app'
 import { cx, Slider, Popover, Toggle, fmtTime, Modal } from '@/components/ui'
-import { beatTicks, measureTicks } from '@/music/theory'
+import { beatTicks } from '@/music/theory'
+import { barMap, sigLabel, type BarMap } from '@/music/bars'
 import { tempoMap } from '@/music/score'
 import { uid } from '@/music/score'
 import { ChordDiagram } from '@/components/ChordDiagram'
@@ -14,9 +15,9 @@ export function toggleLoop(): void {
   const st = useProject.getState()
   const o = player.opts
   if (!st.project || player.endTick <= 0) return
-  const mt = measureTicks(st.project.score.timeSig)
-  const last = Math.max(0, Math.ceil(player.endTick / mt) - 1)
-  const bar = Math.min(last, st.cursor?.measure ?? Math.floor(player.getTick() / mt))
+  const bars = barMap(st.project.score)
+  const last = Math.max(0, bars.barAt(player.endTick - 1))
+  const bar = Math.min(last, st.cursor?.measure ?? bars.barAt(player.getTick()))
   const r = st.range ?? { from: bar, to: bar }
   if (o.loopOn && (!st.range || (o.loop && o.loop.from === st.range.from && o.loop.to === st.range.to))) { player.setOptions({ loopOn: false }); return }
   player.setOptions({ loop: r, loopOn: true })
@@ -54,20 +55,26 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
   const knobRef = useRef<HTMLDivElement>(null)
   const chordRef = useRef<HTMLSpanElement>(null)
   const dragFrac = useRef<number | null>(null)
-  const mt = measureTicks(project.score.timeSig)
-  const beat = beatTicks(project.score.timeSig)
+  const meterRef = useRef<HTMLSpanElement>(null)
+  const { timeSig, timeSigChanges } = project.score
+  const map = useMemo(() => barMap({ timeSig, timeSigChanges }), [timeSig, timeSigChanges])
 
   useEffect(() => {
     let raf = 0
     const tm = tempoMap(project.score, 1)
     // the chord sounding now: the last chord symbol at or before the playhead
-    const chords = (project.score.chords ?? []).map((c) => ({ at: c.measure * mt + c.tick, name: c.name })).sort((a, b) => a.at - b.at)
+    const chords = (project.score.chords ?? []).map((c) => ({ at: map.startOf(c.measure) + c.tick, name: c.name })).sort((a, b) => a.at - b.at)
     let shownChord = ''
+    const position = (tick: number) => {
+      const m = map.barAt(tick)
+      return `${m + 1}.${Math.floor((tick - map.startOf(m)) / beatTicks(map.sigAt(m))) + 1}`
+    }
     const f = () => {
       const t = player.getTick()
-      const m = Math.floor(t / mt)
-      const b = Math.floor((t - m * mt) / beat)
-      if (posRef.current) posRef.current.textContent = `${m + 1}.${b + 1}`
+      if (posRef.current) posRef.current.textContent = position(t)
+      // the time signature at the playhead
+      const meter = sigLabel(map.sigAt(map.barAt(t)))
+      if (meterRef.current && meterRef.current.textContent !== meter) meterRef.current.textContent = meter
       if (chordRef.current && chords.length) {
         let name = ''
         for (const c of chords) { if (c.at > t + 1) break; name = c.name }
@@ -83,12 +90,12 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
       const frac = dragFrac.current ?? Math.min(1, t / Math.max(1, player.endTick))
       if (barRef.current) barRef.current.style.width = `${frac * 100}%`
       if (knobRef.current) knobRef.current.style.left = `${frac * 100}%`
-      if (dragFrac.current !== null && posRef.current) { const dt = dragFrac.current * player.endTick; const m = Math.floor(dt / mt); posRef.current.textContent = `${m + 1}.${Math.floor((dt - m * mt) / beat) + 1}` }
+      if (dragFrac.current !== null && posRef.current) posRef.current.textContent = position(dragFrac.current * player.endTick)
       raf = requestAnimationFrame(f)
     }
     raf = requestAnimationFrame(f)
     return () => cancelAnimationFrame(raf)
-  }, [project.score, mt, beat])
+  }, [project.score, map])
 
   useEffect(() => { player.setOptions({ metronomeVolume: settings?.metronomeVolume ?? 0.6 }) }, [settings?.metronomeVolume])
   useEffect(() => { player.setOptions({ countIn: settings?.countInOn ? settings.countInBars : 0 }) }, [settings?.countInOn, settings?.countInBars])
@@ -98,7 +105,7 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
     st.patchProject((pp) => { pp.practice.speed = v })
   }
   const total = player.endTick
-  const bars = project.score.parts[0]?.measures.length ?? Math.ceil(total / mt)
+  const bars = project.score.parts[0]?.measures.length ?? map.barAt(Math.max(0, total - 1)) + 1
 
   return (
     <div className="transport shrink-0 border-t border-line">
@@ -127,7 +134,7 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
           <div ref={barRef} className="h-full bg-accent rounded-full" />
         </div>
         {o.loop && bars > 0 && <div className={cx('absolute top-1/2 -translate-y-1/2 h-[7px] rounded-full pointer-events-none transition-opacity', o.loopOn ? 'bg-accent2/35 ring-1 ring-accent2/70' : 'bg-fg/10')}
-          style={{ left: `${(o.loop.from / bars) * 100}%`, width: `${((o.loop.to - o.loop.from + 1) / bars) * 100}%` }} />}
+          style={{ left: `${(map.startOf(o.loop.from) / map.startOf(bars)) * 100}%`, width: `${((map.startOf(o.loop.to + 1) - map.startOf(o.loop.from)) / map.startOf(bars)) * 100}%` }} />}
         {project.score.sections?.map((s) => s.measure > 0 && s.measure < bars && <div key={s.measure} className="absolute top-1/2 -translate-y-1/2 h-[9px] w-[2px] rounded bg-fg/40 pointer-events-none" style={{ left: `${(s.measure / bars) * 100}%` }} />)}
         <div ref={knobRef} className="absolute top-1/2 h-3.5 w-3.5 -mt-[7px] -ml-[7px] rounded-full bg-accent shadow-[0_0_10px_rgb(var(--accent)/.6)] scale-0 group-hover:scale-100 transition-transform" />
       </div>
@@ -140,7 +147,7 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
         <button className="icon-btn" title="Stop" onClick={() => player.stop()}><Square size={15} /></button>
         <div className="ml-2 w-[112px] leading-tight">
           <div className="font-mono text-[17px] tabular-nums"><span ref={posRef}>1.1</span></div>
-          <div className="text-[11px] text-faint tabular-nums">{p.preparingFx ? <span className="text-accent">Loading plug-ins…</span> : <span ref={timeRef}>0:00</span>}{p.countingIn && <span className="text-accent ml-1.5">count-in</span>}</div>
+          <div className="text-[11px] text-faint tabular-nums">{p.preparingFx ? <span className="text-accent">Preparing audio…</span> : <span ref={timeRef}>0:00</span>}{p.countingIn && <span className="text-accent ml-1.5">count-in</span>}</div>
         </div>
         {!!project.score.chords?.length && (settings?.chordSymbols ?? true) && (
           <Popover width={300} side="top" trigger={(t) => (
@@ -151,7 +158,7 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
         )}
         <div className="flex flex-col items-start text-[12px] text-muted leading-tight w-[86px]">
           <button className="rounded px-1 hover:bg-fg/[0.08] hover:text-accent" title="Edit score tempo" onClick={() => onEditRhythm('tempo')} onContextMenu={(e) => { e.preventDefault(); onEditRhythm('tempo') }}><span className="text-fg font-medium tabular-nums">{Math.round(project.score.tempo * o.speed * 10) / 10}</span> BPM</button>
-          <button className="rounded px-1 hover:bg-fg/[0.08] hover:text-accent" title="Edit time signature" onClick={() => onEditRhythm('meter')} onContextMenu={(e) => { e.preventDefault(); onEditRhythm('meter') }}>{project.score.timeSig.num}/{project.score.timeSig.den}</button>
+          <button className="rounded px-1 hover:bg-fg/[0.08] hover:text-accent" title="Edit time signature" onClick={() => onEditRhythm('meter')} onContextMenu={(e) => { e.preventDefault(); onEditRhythm('meter') }}><span ref={meterRef} /></button>
         </div>
 
         <div className="flex items-center gap-2 ml-2 flex-1 min-w-28 max-w-[230px]">
@@ -162,7 +169,7 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
 
         <div className="w-px h-6 bg-line mx-2" />
         <LoopControl project={project} bars={bars} />
-        {!!project.score.sections?.length && <SectionMenu sections={project.score.sections} bars={bars} mt={mt} />}
+        {!!project.score.sections?.length && <SectionMenu sections={project.score.sections} bars={bars} map={map} />}
         <Popover width={260} side="top" align="right" trigger={(t) => <button className={cx('icon-btn', o.trainer.on && 'on')} title="Speed trainer" onClick={t}><TrendingUp size={16} /></button>}>
           {() => (
             <div className="p-2.5 space-y-3">
@@ -193,8 +200,8 @@ export default function Transport({ project, onEditRhythm, onTranspose }: { proj
 }
 
 /** Jump to a named section of the song, or loop it. */
-function SectionMenu({ sections, bars, mt }: { sections: Section[]; bars: number; mt: number }) {
-  const go = (measure: number) => { if (player.state === 'playing') player.play(measure * mt); else player.seek(measure * mt) }
+function SectionMenu({ sections, bars, map }: { sections: Section[]; bars: number; map: BarMap }) {
+  const go = (measure: number) => { if (player.state === 'playing') player.play(map.startOf(measure)); else player.seek(map.startOf(measure)) }
   return (
     <Popover width={270} side="top" trigger={(t, open) => <button className={cx('icon-btn', open && 'on')} aria-label="Sections" title="Jump to a section" onClick={t}><Bookmark size={16} /></button>}>
       {(close) => (

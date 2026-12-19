@@ -15,6 +15,9 @@ import { checkYouTube, acquireYouTubeJob } from './youtube'
 import { engineStatus, installEngineJob, processJob } from './engine'
 import { packStatus, downloadPacksJob, addCustomSound, removeCustomSound } from './sounds'
 import { installYtDlp } from './tools'
+import { closeExportWindow, exportChanged, exportParams, openExportWindow, pinExportWindow } from './exportWindow'
+import type { ExportWindowParams } from '@shared/api'
+import { copyMidi, dragAudio, dragMidi, loadDragIcon, saveAudio } from './daw'
 import { checkForUpdate, installUpdate, restartForUpdate } from './updater'
 import { SOUND_PACKS } from '@shared/sounds'
 import {
@@ -58,6 +61,7 @@ function createWindow(): void {
     webPreferences: { ...secureWebPreferences(), backgroundThrottling: false }
   })
   main.once('ready-to-show', () => main?.show())
+  main.on('closed', () => closeExportWindow())
   try { setOwnerWindow(main.getNativeWindowHandle()) } catch { /* editors just open unowned */ }
   main.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\//.test(url)) shell.openExternal(url)
@@ -173,7 +177,7 @@ function registerIpc(): void {
   const h = ipcMain.handle.bind(ipcMain)
   h('lib:list', () => listEntries())
   h('lib:fav', (_e, id: string, fav: boolean) => setFavorite(id, fav))
-  h('lib:remove', (_e, id: string) => removeProject(id))
+  h('lib:remove', (_e, id: string) => { closeExportWindow(id); return removeProject(id) })
   h('lib:collections', () => listCollections())
   h('lib:createCollection', (_e, name: string) => createCollection(name))
   h('lib:deleteCollection', (_e, id: string) => deleteCollection(id))
@@ -190,6 +194,7 @@ function registerIpc(): void {
     return p
   })
   h('project:save', (_e, p: Project, analysisComplete = false) => {
+    setImmediate(() => exportChanged(p.id)) // once this save is written
     const disk = loadProjectFile(p.id)
     if (!disk) throw new Error('Project not found.')
     if (p.audio && disk.audio?.trimmed !== undefined && p.audio.trimmed === undefined) {
@@ -301,15 +306,17 @@ function registerIpc(): void {
       main.setBackgroundColor(BG[s.theme])
     }
     nativeTheme.themeSource = s.theme === 'light' ? 'light' : 'dark'
+    exportChanged()
     return s
   })
 
-  h('export:saveDialog', async (_e, name: string, filters: Electron.FileFilter[]) => {
-    const r = await dialog.showSaveDialog(main!, { defaultPath: name, filters })
+  const owner = (e: Electron.IpcMainInvokeEvent) => BrowserWindow.fromWebContents(e.sender) ?? main!
+  h('export:saveDialog', async (e, name: string, filters: Electron.FileFilter[]) => {
+    const r = await dialog.showSaveDialog(owner(e), { defaultPath: name, filters })
     return r.canceled ? null : r.filePath
   })
-  h('export:chooseFolder', async () => {
-    const r = await dialog.showOpenDialog(main!, { properties: ['openDirectory', 'createDirectory'] })
+  h('export:chooseFolder', async (e) => {
+    const r = await dialog.showOpenDialog(owner(e), { properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : r.filePaths[0]
   })
   h('export:writeFile', (_e, path: string, data: Uint8Array | string) => writeAtomic(path, typeof data === 'string' ? data : Buffer.from(data)))
@@ -322,6 +329,17 @@ function registerIpc(): void {
   h('export:previewPdf', (_e, id: string, opts: Record<string, unknown>) => printPdf(id, null, opts))
   h('export:pdf', (_e, id: string, out: string, opts: Record<string, unknown>) => printPdf(id, out, opts))
   h('export:openPath', (_e, p: string) => shell.openPath(p))
+  h('export:copyMidi', (_e, data: Uint8Array) => copyMidi(data))
+  h('export:saveAudio', (_e, song: string, name: string, wav: Uint8Array) => saveAudio(song, name, wav))
+  ipcMain.on('export:dragMidi', (e, name: string, data: Uint8Array) => dragMidi(e.sender, name, data))
+  ipcMain.on('export:dragAudio', (e, path: string) => dragAudio(e.sender, path))
+  loadDragIcon()
+  h('export:openWindow', (_e, params: ExportWindowParams) => openExportWindow(params, {
+    backgroundColor: BG[getSettings().theme], show: false, webPreferences: { ...secureWebPreferences(), backgroundThrottling: false },
+    icon: app.isPackaged ? undefined : join(app.getAppPath(), 'build', 'icon.png')
+  }, (w) => loadRenderer(w, 'export')))
+  h('export:windowParams', () => exportParams())
+  h('export:pinWindow', (_e, on: boolean) => pinExportWindow(on))
   h('print:params', (e) => printParams.get(e.sender.id) ?? null)
   ipcMain.on('print:ready', (e) => ipcMain.emit(`print:ready:${e.sender.id}`))
   h('shell:openExternal', (_e, url: string) => { if (/^https:\/\//.test(url)) return shell.openExternal(url) })

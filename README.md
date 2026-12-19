@@ -4,14 +4,14 @@
 
 Aurel separates a recording into instrument stems (vocals, drums, bass, guitar, piano, other) and transcribes each stem into standard notation and guitar tablature. It also gives you a synchronized practice player, a full score editor, and real-time hosting for VST3 instruments and effects on Windows. Projects, audio and AI processing all stay on your machine.
 
-## Download — v0.6.3
+## Download — v0.7.0
 
-- [`Aurel-0.6.3-Windows-x64.exe`](https://github.com/CodePraisy/Aurel/releases/download/v0.6.3/Aurel-0.6.3-Windows-x64.exe) (Windows 10/11, 64-bit — installer, recommended)
-- [`Aurel-0.6.3-Windows-x64-Portable.exe`](https://github.com/CodePraisy/Aurel/releases/download/v0.6.3/Aurel-0.6.3-Windows-x64-Portable.exe) (Windows 10/11, 64-bit — portable, no installation)
-- [`Aurel-0.6.3-macOS-arm64.zip`](https://github.com/CodePraisy/Aurel/releases/download/v0.6.3/Aurel-0.6.3-macOS-arm64.zip) (Mac with Apple silicon)
-- [`Aurel-0.6.3-macOS-x64.zip`](https://github.com/CodePraisy/Aurel/releases/download/v0.6.3/Aurel-0.6.3-macOS-x64.zip) (Mac with an Intel processor)
+- [`Aurel-0.7.0-Windows-x64.exe`](https://github.com/CodePraisy/Aurel/releases/download/v0.7.0/Aurel-0.7.0-Windows-x64.exe) (Windows 10/11, 64-bit — installer, recommended)
+- [`Aurel-0.7.0-Windows-x64-Portable.exe`](https://github.com/CodePraisy/Aurel/releases/download/v0.7.0/Aurel-0.7.0-Windows-x64-Portable.exe) (Windows 10/11, 64-bit — portable, no installation)
+- [`Aurel-0.7.0-macOS-arm64.zip`](https://github.com/CodePraisy/Aurel/releases/download/v0.7.0/Aurel-0.7.0-macOS-arm64.zip) (Mac with Apple silicon)
+- [`Aurel-0.7.0-macOS-x64.zip`](https://github.com/CodePraisy/Aurel/releases/download/v0.7.0/Aurel-0.7.0-macOS-x64.zip) (Mac with an Intel processor)
 
-[Release notes and source archives](https://github.com/CodePraisy/Aurel/releases/tag/v0.6.3)
+[Release notes and source archives](https://github.com/CodePraisy/Aurel/releases/tag/v0.7.0)
 
 To check which Mac you have, choose **Apple menu → About This Mac**. **Chip: Apple M…** means Apple silicon. **Processor: Intel** means Intel.
 
@@ -25,14 +25,14 @@ To check which Mac you have, choose **Apple menu → About This Mac**. **Chip: A
 
 ### Windows (installer)
 
-1. Download `Aurel-0.6.3-Windows-x64.exe` and run it.
+1. Download `Aurel-0.7.0-Windows-x64.exe` and run it.
 2. If Microsoft Defender SmartScreen shows **"Windows protected your PC"**, select **More info → Run anyway**. The warning appears because the build is not yet code-signed.
 3. Complete the setup wizard; the defaults are fine. During installation, the AI transcription engine is downloaded and configured (one-time, 3–5 GB), so an internet connection is required. If this step is interrupted, Aurel still installs, and you can finish later from **Settings → AI Engine**.
 4. Launch **Aurel** from the Start menu or the desktop shortcut.
 
 ### Windows (portable)
 
-Download `Aurel-0.6.3-Windows-x64-Portable.exe` and run it from any folder or a USB drive. Nothing is installed. The SmartScreen note above also applies. The AI engine is set up the first time you transcribe.
+Download `Aurel-0.7.0-Windows-x64-Portable.exe` and run it from any folder or a USB drive. Nothing is installed. The SmartScreen note above also applies. The AI engine is set up the first time you transcribe.
 
 ### macOS
 
@@ -53,12 +53,15 @@ Download `Aurel-0.6.3-Windows-x64-Portable.exe` and run it from any folder or a 
 
 ## Features
 
-- **Import:** MP3, WAV, FLAC, M4A, OGG and video files, by drag-and-drop or file picker. You can also import from a YouTube link, a direct URL, a MIDI file, or a tab: Guitar Pro 3–8 (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`) and MusicXML. Tabs keep every track with its strings, frets, tuning, capo, ties, techniques, grace notes, section names and tempo changes, and repeats are written out. A score has one time signature, so if the song changes meter some bar lines move; Aurel tells you when it had to simplify something.
+- **Import:** MP3, WAV, FLAC, M4A, OGG and video files, by drag-and-drop or file picker. You can also import from a YouTube link, a direct URL, a MIDI file, or a tab: Guitar Pro 3–8 (`.gp3`, `.gp4`, `.gp5`, `.gpx`, `.gp`) and MusicXML. Tabs keep every track with its strings, frets, tuning, capo, ties, techniques, grace notes, section names, tempo and time signature changes, and repeats are written out. Aurel tells you when it had to simplify something.
 - **Transcription:** separates the instruments (BS-RoFormer on an NVIDIA GPU, Demucs otherwise), finds every beat and bar line, and uses a model made for each instrument (piano and guitar, bass, singing, drums). The parts are checked against each other, chord symbols and the key are found, and notes are written on the band's own beat with the simplest rhythm that fits, including triplets, strum directions, bends, slides and vibrato. Choose Fast, Balanced or Best, and how many notes to keep, in **Settings → Transcription**.
 - **Practice:** speed from 25% to 200% with pitch preserved, saved loops, a gradual tempo trainer, metronome and count-in, transposition, a follow-along cursor, and an **Original / Transcription** playback switch.
 - **Notation editor:** multi-part scores, tab, drum step grid, chords with adjustable arpeggio direction and spacing, articulations and techniques, alternate tunings, a capo that keeps either the shapes or the sound, named sections you can jump to and loop, and 200-step undo. The tab view shows the rhythm under the strings, spaces notes by their length, and draws ties, bends, slides, dead and ghost notes, let ring and palm muting. Enter notes with the keyboard, the mouse, an on-screen piano or fretboard, or a USB MIDI keyboard.
 - **Sound:** sampled instruments with a per-part effects chain. The electric guitar, bass and drums are real instruments recorded note by note; the guitar and bass were recorded direct and play through amps and speakers modelled in Aurel, with palm mutes, hammer-ons, slides, bends and strums played as written. You can add instruments made from your own samples and use them in any part, or in place of a built-in sound. On Windows, installed VST3 instruments and effects (for example Kontakt or Guitar Rig) run in real time with their native editors.
+  - Choose **Distortion Guitar** for doubled rhythm chords, **Overdrive Guitar** for a lighter crunch or **Clean Electric** for picked lines. These use [recorded speaker cabinets](docs/cabinets.md). The additional **Electric Guitar · dynamics and hammer-ons** download adds quieter pick strokes, hammer-ons and an alternate guitar for doubled riffs.
+  - To use your own amp, open **Sound & effects**, choose **Use Guitar DI** or **Use Bass DI**, then **Add VST3 effect**. DI bypasses the built-in amp and speaker. Effects you added to the part stay in place.
 - **Export:** WAV, MP3, FLAC, MIDI, MusicXML (MuseScore, Sibelius, Finale), PDF and ASCII tab, plus a DAW-ready folder of aligned stems.
+- **FL Studio and other DAWs:** open **Export → FL Studio & other DAWs** to drag the notes or the audio of one part, or of the whole song, straight into your project. Or right-click a part or selected bars, choose **Copy … for FL Studio / DAW**, and press Ctrl+Shift+V in the piano roll. The button at the top right of the export panel opens it in its own window, which stays on top so you can place it next to your DAW. Audio made this way is kept in your Music folder under **Aurel**.
 - **Sessions:** every piece you open stays in the sidebar, so you can switch between transcriptions and compositions. Drag them to reorder or into folders.
 - **Editing:** drag notes to move them (up or down changes pitch, Ctrl copies). Delete either leaves a rest or shifts the following notes back. Type the number of bars; Aurel warns before removing bars that have notes. Tap tempo.
 - **Looping:** loop the whole piece, the selected bars, or typed bar numbers, and save named sections like "Chorus".
@@ -66,6 +69,18 @@ Download `Aurel-0.6.3-Windows-x64-Portable.exe` and run it from any folder or a 
 - **Updates:** Aurel checks for a new release at startup and asks before installing. To check manually or turn off automatic checks, open **Settings → About & limits**.
 
 ---
+
+## What’s new in v0.7.0
+
+- **Open tabs:** import Guitar Pro 3–8 and MusicXML files with every track, string, fret, tuning, capo, tie, technique and section name.
+- **Redrawn tablature:** clearer spacing, ties and held notes, hammer-ons, slides, bends, palm mutes and section labels, with full capo support.
+- **Real instruments:** recorded electric guitar, bass and drums, played through built-in amps and recorded speaker cabinets. Distorted chords sustain, and heavy rhythm parts are double-tracked in stereo.
+- **Your own amp plug-ins:** choose Guitar DI or Bass DI for the plain string signal, then add a VST3 amp.
+- **Time signature changes:** the time signature can change at any bar. Notation, playback, the metronome, loops and exports all follow it.
+- **MusicXML export:** every tie now has an end as well as a start, so other notation apps can read tied notes.
+- **Straight into FL Studio:** drag notes or audio for one part or the whole song into your DAW, or copy notes and paste them in the piano roll. The export panel can sit in its own window next to your DAW.
+
+Aurel downloads the new instrument recordings the first time they are needed.
 
 ## What’s new in v0.6.3
 

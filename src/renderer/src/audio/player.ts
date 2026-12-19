@@ -3,11 +3,12 @@ import type { Listen, Part, Project, VstInstrumentPreset } from '@shared/types'
 import { PPQ } from '@shared/types'
 import { flattenPart, tempoMap, scoreEndTick, type PlayNote, type TempoMap } from '@/music/score'
 import { beatTicks, measureTicks } from '@/music/theory'
+import { barMap, beatsBetween } from '@/music/bars'
 import { voiceNotes } from './voicing'
 import { playNote, partInsert, click, warmup, DEFAULT_SOUND, SOUNDS, type SoundId, type Voice, type NoteOpts } from './synth'
 import { api } from '@/lib/api'
 import { buildChain } from './fx'
-import { packInUse, packReady, onPacksChanged, loadPack, resetMissing } from './samples'
+import { packInUse, packReady, packState, onPacksChanged, loadPack, resetMissing } from './samples'
 import { customId, newFx, orderChain, type CustomSound, type FxSlot, type StemStream, type VstEvent, type VstFailure, type VstFxSlot, type VstSlotSpec } from '@shared/sounds'
 import { NativeTrack } from './native'
 import { customSound, setCustomSounds, swapFor, vstSwapFor } from './custom'
@@ -19,11 +20,12 @@ export function defaultFx(sound: SoundId): FxSlot[] {
   switch (sound) {
     case 'piano': return [rv(0.18)]
     case 'epiano': return [ch(0.3), rv(0.15)]
-    case 'clean': return [ch(0.2), rv(0.15)]
+    case 'clean': return [rv(0.13, 1.35)]
     case 'steel': case 'nylon': return [rv(0.14, 1.6)]
     case 'strings': case 'voice': case 'pad': return [rv(0.3, 3)]
     case 'brass': case 'reed': case 'lead': return [rv(0.18)]
-    case 'drive': case 'dist': return [rv(0.1, 1.4)]
+    case 'drive': return [rv(0.085, 1.1)]
+    case 'dist': return [rv(0.055, 0.85)]
     case 'drums': return [rv(0.12, 1)]
     default: return []
   }
@@ -628,9 +630,9 @@ class Player {
   private loopTicks(): { a: number; b: number } | null {
     const l = this.opts.loopOn && this.opts.loop
     if (!l || !this.project) return null
-    const mt = measureTicks(this.project.score.timeSig)
-    const a = l.from * mt
-    const b = Math.min(this.endTick, (l.to + 1) * mt)
+    const bars = barMap(this.project.score)
+    const a = bars.startOf(l.from)
+    const b = Math.min(this.endTick, bars.startOf(l.to + 1))
     return a < b ? { a, b } : null
   }
   get endTick(): number {
@@ -652,12 +654,18 @@ class Player {
     const stemParts = this.project.score.parts.filter((part) => this.route(part) === 'stemfx')
     const loading = [...this.native.values()].filter((t) => t.loading).map((t) => t.ready)
     const missing = stemParts.filter((part) => !this.streams.has(`${part.stem}@${this.opts.transpose}@${this.audioRate}@${ctx.sampleRate}`))
-    if (!missing.length && !loading.length) { this.start(from, withCountIn); return }
-    // Rare: a plug-in track is still starting, or a recording needs converting for this speed or key.
+    // Opening a score starts decoding asynchronously. Don't play the opening
+    // riff on the temporary synth and disconnect it mid-note when the pack arrives.
+    const samples = this.project.score.parts.filter((part) => {
+      const route = this.route(part)
+      return (route === 'synth' || route === 'capture') && packState(soundFor(part)) === 'loading'
+    }).map((part) => loadPack(soundFor(part)))
+    if (!missing.length && !loading.length && !samples.length) { this.start(from, withCountIn); return }
+    // Wait for local decoding, plug-ins and any recording conversion together.
     this.preparingFx = true
     this.fxError = null
     this.emit()
-    void Promise.all([...missing.map((part) => this.streamFor(part)), ...loading]).then(() => {
+    void Promise.all([...missing.map((part) => this.streamFor(part)), ...loading, ...samples]).then(() => {
       if (request !== this.startRequest) return
       this.preparingFx = false
       this.start(from, withCountIn)
@@ -681,7 +689,9 @@ class Player {
     if (tick >= this.endTick - 1) tick = 0
     this.tm = tempoMap(project.score, this.opts.speed)
     const countIn = withCountIn ? this.opts.countIn : 0
-    const mt = measureTicks(project.score.timeSig)
+    // count in with the meter of the bar playback starts in
+    const startSig = this.tm.bars.sigAt(this.tm.bars.barAt(tick))
+    const mt = measureTicks(startSig)
     const countSec = countIn ? this.tm.tickToSec(tick + countIn * mt) - this.tm.tickToSec(tick) : 0
     const lead = Math.max(0.08, this.maxLead)
     this.segTick0 = tick
@@ -691,7 +701,7 @@ class Player {
     this.preRoll = tick === 0 && project.audio && this.opts.listen !== 'transcription' ? Math.max(0, project.audio.offset - (project.audio.startAt ?? 0)) / this.audioRate : 0
     this.segCtx0 += this.preRoll
     if (countIn) {
-      const beat = beatTicks(project.score.timeSig)
+      const beat = beatTicks(startSig)
       const beats = Math.round((countIn * mt) / beat)
       const secPerBeat = countSec / beats
       for (let i = 0; i < beats; i++) this.countClicks.push(click(ctx, this.metroBus, ctx.currentTime + lead + i * secPerBeat, i % Math.round(mt / beat) === 0, 1))
@@ -724,7 +734,7 @@ class Player {
     const project = this.project
     const sr = this.ctx.sampleRate
     const now = Math.round(this.ctx.currentTime * sr) + 128
-    const ts = project.score.timeSig
+    const ts = this.tm.bars.sigAt(this.tm.bars.barAt(this.segTick0))
     for (const part of project.score.parts) {
       const track = this.native.get(part.id)
       if (!track) continue
@@ -827,10 +837,7 @@ class Player {
       setTimeout(() => this.voices.delete(v), (v.end - ctx.currentTime) * 1000 + 200)
     }
     if (this.opts.metronome) {
-      const beat = beatTicks(s.timeSig)
-      const mt = measureTicks(s.timeSig)
-      let b = Math.ceil(this.schedTick / beat) * beat
-      for (; b < toTick; b += beat) click(ctx, this.metroBus, this.ctxAt(b), b % mt === 0, 1)
+      for (const b of beatsBetween(this.tm.bars, this.schedTick, toTick)) click(ctx, this.metroBus, this.ctxAt(b.tick), b.strong, 1)
     }
     this.schedTick = toTick
     if (toTick >= end) {
@@ -1001,6 +1008,7 @@ class Player {
 
   /** Preview button in the sound rack. */
   async previewEffects(part: Part, pitch: number): Promise<void> {
+    if (!vstFor(part)) await loadPack(soundFor(part))
     const track = this.native.get(part.id)
     if (track) {
       await track.ready

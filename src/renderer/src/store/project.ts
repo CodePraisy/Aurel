@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import type { Articulation, Dynamic, InstrumentKind, Measure, NoteEvent, Part, Project, Score, Technique, ViewMode } from '@shared/types'
 import { PPQ } from '@shared/types'
 import { api } from '@/lib/api'
-import { measureTicks, pitchFromLetter, isFretted, INSTRUMENTS, durInfo } from '@/music/theory'
+import { barMap, barSigs, setBarSigs } from '@/music/bars'
+import { pitchFromLetter, isFretted, INSTRUMENTS, durInfo } from '@/music/theory'
 import {
   overwrite, cloneMeasure, insertMeasures, deleteMeasures, transposePart, defaultPart, pianoParts, toggleIn,
   emptyMeasure, measureCount, normalizeMeasure, uid, rippleDelete, moveEvent, findEvent, setMeasureCount
@@ -154,7 +155,8 @@ export const useProject = create<EditorState>((set, get) => {
     fn(score)
     commit({ ...p, score })
   }
-  const mt = () => measureTicks(get().project!.score.timeSig)
+  const bars = () => barMap(get().project!.score)
+  const mt = (measure: number) => bars().ticksAt(measure)
   const curDur = () => {
     const { dur, dotted } = get()
     const d = dotted ? dur * 1.5 : dur
@@ -171,8 +173,7 @@ export const useProject = create<EditorState>((set, get) => {
   const advance = (partId: string, measure: number, tick: number, len: number) => {
     let t = tick + len
     let m = measure
-    const MT = mt()
-    if (t >= MT) {
+    if (t >= mt(measure)) {
       m++
       t = 0
       if (m >= measureCount(get().project!.score)) editScore((s) => insertMeasures(s, m, 1))
@@ -318,7 +319,7 @@ export const useProject = create<EditorState>((set, get) => {
         const d = dur
         editScore((sc) => {
           const part = sc.parts.find((p) => p.id === s.part.id)!
-          const { measure, id } = overwrite(part.measures[s.mi], mt(), { ...s.e, id: s.e.id }, s.e.start, d)
+          const { measure, id } = overwrite(part.measures[s.mi], mt(s.mi), { ...s.e, id: s.e.id }, s.e.start, d)
           part.measures[s.mi] = measure
           set({ sel: id })
         })
@@ -334,7 +335,7 @@ export const useProject = create<EditorState>((set, get) => {
         const nd = info.dotted ? info.base : info.base * 1.5
         editScore((sc) => {
           const part = sc.parts.find((p) => p.id === s.part.id)!
-          part.measures[s.mi] = overwrite(part.measures[s.mi], mt(), s.e, s.e.start, nd).measure
+          part.measures[s.mi] = overwrite(part.measures[s.mi], mt(s.mi), s.e, s.e.start, nd).measure
         })
       }
     },
@@ -395,11 +396,11 @@ export const useProject = create<EditorState>((set, get) => {
         return
       }
       const { measure, tick, partId } = st.cursor
-      const len = Math.min(curDur(), mt() - tick)
+      const len = Math.min(curDur(), mt(measure) - tick)
       let newId = ''
       editScore((sc) => {
         const p = sc.parts.find((x) => x.id === partId)!
-        const r = overwrite(p.measures[measure], mt(), { notes: [head], velocity: 90 }, tick, len)
+        const r = overwrite(p.measures[measure], mt(measure), { notes: [head], velocity: 90 }, tick, len)
         p.measures[measure] = r.measure
         newId = r.id
       })
@@ -425,10 +426,10 @@ export const useProject = create<EditorState>((set, get) => {
       const st = get()
       if (!st.cursor) return
       const { measure, tick, partId } = st.cursor
-      const len = Math.min(curDur(), mt() - tick)
+      const len = Math.min(curDur(), mt(measure) - tick)
       editScore((sc) => {
         const p = sc.parts.find((x) => x.id === partId)!
-        p.measures[measure] = overwrite(p.measures[measure], mt(), { notes: [], velocity: 80, rest: true }, tick, len).measure
+        p.measures[measure] = overwrite(p.measures[measure], mt(measure), { notes: [], velocity: 80, rest: true }, tick, len).measure
       })
       advance(partId, measure, tick, len)
     },
@@ -442,9 +443,9 @@ export const useProject = create<EditorState>((set, get) => {
         editScore((sc) => {
           const part = sc.parts.find((p) => p.id === partId)
           if (!part) return
-          if (mode === 'shift') { rippleDelete(part, mt(), selected); return }
-          part.measures = part.measures.map((m) => m.events.some((e) => selected.has(e.id))
-            ? normalizeMeasure({ events: m.events.filter((e) => !selected.has(e.id)) }, mt()) : m)
+          if (mode === 'shift') { rippleDelete(part, bars(), selected); return }
+          part.measures = part.measures.map((m, mi) => m.events.some((e) => selected.has(e.id))
+            ? normalizeMeasure({ events: m.events.filter((e) => !selected.has(e.id)) }, mt(mi)) : m)
         })
         set({ noteSelection: null, sel: null })
         return
@@ -453,12 +454,13 @@ export const useProject = create<EditorState>((set, get) => {
       if (!s) return
       if (mode === 'shift') {
         // pull the following notes back; the cursor stays where the note was
-        const at = s.mi * mt() + s.e.start
+        const at = bars().startOf(s.mi) + s.e.start
         editScore((sc) => {
           const p = sc.parts.find((x) => x.id === s.part.id)!
-          rippleDelete(p, mt(), new Set([s.e.id]))
-          const mi = Math.floor(at / mt())
-          const ne = p.measures[mi]?.events.find((e) => e.start <= at - mi * mt() && e.start + e.dur > at - mi * mt())
+          rippleDelete(p, bars(), new Set([s.e.id]))
+          const mi = bars().barAt(at)
+          const tick = at - bars().startOf(mi)
+          const ne = p.measures[mi]?.events.find((e) => e.start <= tick && e.start + e.dur > tick)
           set({ sel: ne?.id ?? null, cursor: { partId: s.part.id, measure: mi, tick: ne?.start ?? 0 } })
         })
         return
@@ -468,7 +470,7 @@ export const useProject = create<EditorState>((set, get) => {
         const p = sc.parts.find((x) => x.id === s.part.id)!
         const m = p.measures[s.mi]
         m.events.splice(s.ei, 1)
-        p.measures[s.mi] = normalizeMeasure(m, mt())
+        p.measures[s.mi] = normalizeMeasure(m, mt(s.mi))
         const ne = p.measures[s.mi].events.find((e) => e.start === s.e.start)
         set({ sel: ne?.id ?? null })
       })
@@ -480,7 +482,7 @@ export const useProject = create<EditorState>((set, get) => {
       editScore((sc) => {
         const part = sc.parts.find((x) => x.id === partId)
         if (!part) return
-        id = moveEvent(part, mt(), eventId, measure * mt() + tick, { steps: part.kind === 'drums' ? 0 : steps, keyFifths: sc.keyFifths, copy })
+        id = moveEvent(part, bars(), eventId, bars().startOf(measure) + tick, { steps: part.kind === 'drums' ? 0 : steps, keyFifths: sc.keyFifths, copy })
       })
       const part = get().project!.score.parts.find((x) => x.id === partId)
       const found = id && part ? findEvent(part, id) : null
@@ -591,7 +593,7 @@ export const useProject = create<EditorState>((set, get) => {
       if (st.noteSelection) {
         const ids = new Set(st.noteSelection.ids)
         const notes = notePositions(part).filter(({ event }) => ids.has(event.id)).map(({ measure, event }) => ({
-          ...structuredClone(event), start: measure * mt() + event.start
+          ...structuredClone(event), start: bars().startOf(measure) + event.start
         }))
         if (!notes.length) return
         const first = notes[0].start
@@ -610,23 +612,36 @@ export const useProject = create<EditorState>((set, get) => {
       if (!st.clipboard || !st.cursor) return
       const { measure, partId } = st.cursor
       const clip = st.clipboard
-      if ('notes' in clip) {
-        const length = mt()
-        const at = measure * length + st.cursor.tick
-        const last = clip.notes.at(-1)!
+      const map = bars()
+      const length = (m: Measure) => m.events.reduce((end, e) => Math.max(end, e.start + e.dur), 0)
+      // bars copied from a different time signature do not fit one to one: their notes flow over the bars here
+      let notes = 'notes' in clip ? clip.notes : null
+      if ('measures' in clip && clip.measures.some((m, i) => length(m) !== map.ticksAt(measure + i))) {
+        let pos = 0
+        const flat = clip.measures.flatMap((m) => {
+          const start = pos
+          pos += length(m)
+          return m.events.filter((e) => !e.rest).map((e) => ({ ...structuredClone(e), start: start + e.start }))
+        })
+        // a rest over the whole span first, so what was there is replaced
+        notes = [{ id: uid(), start: 0, dur: pos, rest: true, notes: [], velocity: 80 }, ...flat]
+      }
+      if (notes) {
+        const list = notes
+        const at = map.startOf(measure) + ('notes' in clip ? st.cursor.tick : 0)
         editScore((sc) => {
           const part = sc.parts.find((x) => x.id === partId)!
-          const need = Math.ceil((at + last.start + last.dur) / length)
+          const need = map.barAt(at + Math.max(...list.map((x) => x.start + x.dur)) - 1) + 1
           if (need > measureCount(sc)) insertMeasures(sc, measureCount(sc), need - measureCount(sc))
-          for (const note of clip.notes) {
+          for (const note of list) {
             let position = at + note.start
             let remaining = note.dur
             while (remaining > 0) {
-              const bar = Math.floor(position / length)
-              const tick = position % length
-              const dur = Math.min(remaining, length - tick)
+              const bar = map.barAt(position)
+              const tick = position - map.startOf(bar)
+              const dur = Math.min(remaining, map.ticksAt(bar) - tick)
               const segment = { ...note, id: undefined, tie: dur < remaining || note.tie, arpeggio: remaining === note.dur ? note.arpeggio : undefined }
-              part.measures[bar] = overwrite(part.measures[bar], length, segment, tick, dur).measure
+              part.measures[bar] = overwrite(part.measures[bar], map.ticksAt(bar), segment, tick, dur).measure
               position += dur
               remaining -= dur
             }
@@ -635,6 +650,7 @@ export const useProject = create<EditorState>((set, get) => {
         set({ range: null, noteSelection: null, sel: null })
         return
       }
+      if (!('measures' in clip)) return
       editScore((sc) => {
         const need = measure + clip.measures.length
         if (need > measureCount(sc)) insertMeasures(sc, measureCount(sc), need - measureCount(sc))
@@ -650,6 +666,9 @@ export const useProject = create<EditorState>((set, get) => {
       const n = r.to - r.from + 1
       editScore((sc) => {
         insertMeasures(sc, r.to + 1, n)
+        const sigs = barSigs(sc, measureCount(sc))
+        for (let i = 0; i < n; i++) sigs[r.to + 1 + i] = sigs[r.from + i]
+        setBarSigs(sc, sigs)
         for (const p of sc.parts) for (let i = 0; i < n; i++) p.measures[r.to + 1 + i] = cloneMeasure(p.measures[r.from + i])
       })
       set({ range: { from: r.to + 1, to: r.to + n }, noteSelection: null })
@@ -667,9 +686,9 @@ export const useProject = create<EditorState>((set, get) => {
     addPart: (kind, source) => {
       const p = get().project
       if (!p) return
-      const MT = measureTicks(p.score.timeSig)
+      const MT = barMap(p.score)
       let count = measureCount(p.score)
-      if (!count) count = p.audio ? Math.max(1, Math.ceil((((p.audio.duration - p.audio.offset) * p.score.tempo) / 60) * PPQ / MT)) : 16
+      if (!count) count = p.audio ? Math.max(1, Math.ceil((((p.audio.duration - p.audio.offset) * p.score.tempo) / 60) * PPQ / MT.ticksAt(0))) : 16
       const parts = source ? [{ ...defaultPart(kind, count, MT, source.name), vstInstrument: source.vstInstrument }]
         : useApp.getState().settings?.pianoGrandStaff !== false && (kind === 'piano' || kind === 'epiano' || kind === 'organ') ? pianoParts(count, MT, kind) : [defaultPart(kind, count, MT)]
       editScore((sc) => { sc.parts.push(...parts) })
@@ -725,7 +744,7 @@ export const useProject = create<EditorState>((set, get) => {
       const st = get()
       const part = currentPart(st)
       if (!part || part.kind !== 'drums') return
-      const MT = mt()
+      const MT = mt(measure)
       const stepT = MT / steps
       // rebuild measure from a step grid of onsets
       const m = part.measures[measure]

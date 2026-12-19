@@ -1,5 +1,6 @@
-import type { Arpeggio, BendType, Measure, NoteEvent, NoteHead, Part, Score, InstrumentKind, Project, Technique } from '@shared/types'
+import type { Arpeggio, BendType, Measure, NoteEvent, NoteHead, Part, Score, InstrumentKind, Project, Technique, TimeSig } from '@shared/types'
 import { PPQ } from '@shared/types'
+import { barMap, barSigs, sameSig, setBarSigs, sigForTicks, type BarMap, type BarSig } from './bars'
 import { decompose, durInfo, tripletBase, INSTRUMENTS, measureTicks, isFretted, spell, letterIndex, keyAccidentals } from './theory'
 
 let idCounter = 0
@@ -83,7 +84,7 @@ export function measureCount(score: Score): number {
   return score.parts[0]?.measures.length ?? 0
 }
 
-export function defaultPart(kind: InstrumentKind, mCount: number, mt: number, name?: string): Part {
+export function defaultPart(kind: InstrumentKind, mCount: number, mt: number | BarMap, name?: string): Part {
   const def = INSTRUMENTS[kind]
   return {
     id: uid('p'),
@@ -97,12 +98,12 @@ export function defaultPart(kind: InstrumentKind, mCount: number, mt: number, na
     mute: false,
     solo: false,
     playback: 'midi',
-    measures: Array.from({ length: mCount }, () => emptyMeasure(mt))
+    measures: Array.from({ length: mCount }, (_, i) => emptyMeasure(typeof mt === 'number' ? mt : mt.ticksAt(i)))
   }
 }
 
 /** Piano is written on a grand staff: two parts sharing a group. */
-export function pianoParts(mCount: number, mt: number, kind: InstrumentKind = 'piano', label?: string): Part[] {
+export function pianoParts(mCount: number, mt: number | BarMap, kind: InstrumentKind = 'piano', label?: string): Part[] {
   const group = uid('g')
   const rh = defaultPart(kind, mCount, mt, `${label ?? INSTRUMENTS[kind].label} RH`)
   const lh = defaultPart(kind, mCount, mt, `${label ?? INSTRUMENTS[kind].label} LH`)
@@ -125,23 +126,46 @@ export function newScore(opts: { title: string; composer: string; tempo: number;
 }
 
 export function setMeasureCount(score: Score, count: number): void {
-  const mt = measureTicks(score.timeSig)
+  const bars = barMap(score)
+  setBarSigs(score, barSigs(score, Math.max(1, count)))
   for (const p of score.parts) {
-    while (p.measures.length < count) p.measures.push(emptyMeasure(mt))
+    while (p.measures.length < count) p.measures.push(emptyMeasure(bars.ticksAt(p.measures.length)))
     if (p.measures.length > count) p.measures.length = count
   }
 }
 
+/** New bars take the time signature of the bar before them. Everything tied to a later bar moves with it. */
 export function insertMeasures(score: Score, at: number, n = 1): void {
-  const mt = measureTicks(score.timeSig)
+  const sigs = barSigs(score, Math.max(at, measureCount(score), 1))
+  const { num, den } = sigs[Math.max(0, at - 1)]
+  const mt = measureTicks({ num, den })
+  sigs.splice(at, 0, ...Array.from({ length: n }, () => ({ num, den })))
+  setBarSigs(score, sigs)
   for (const p of score.parts) p.measures.splice(at, 0, ...Array.from({ length: n }, () => emptyMeasure(mt)))
-  if (score.sections) score.sections = score.sections.map((s) => (s.measure >= at ? { ...s, measure: s.measure + n } : s))
+  const shift = <T extends { measure: number }>(list: T[]) => list.map((x) => (x.measure >= at ? { ...x, measure: x.measure + n } : x))
+  if (score.sections) score.sections = shift(score.sections)
+  if (score.tempoChanges) score.tempoChanges = shift(score.tempoChanges)
+  if (score.chords) score.chords = shift(score.chords)
 }
 
 export function deleteMeasures(score: Score, from: number, to: number): void {
   const n = to - from + 1
+  const sigs = barSigs(score, measureCount(score))
+  sigs.splice(from, n)
+  setBarSigs(score, sigs)
   for (const p of score.parts) p.measures.splice(from, n)
-  if (score.sections) score.sections = score.sections.filter((s) => s.measure < from || s.measure > to).map((s) => (s.measure > to ? { ...s, measure: s.measure - n } : s))
+  const close = <T extends { measure: number }>(list: T[]) => list.filter((x) => x.measure < from || x.measure > to).map((x) => (x.measure > to ? { ...x, measure: x.measure - n } : x))
+  if (score.sections) score.sections = close(score.sections)
+  if (score.chords) score.chords = close(score.chords)
+  if (score.tempoChanges) {
+    // the bars after the cut keep the tempo they had
+    const after = [...score.tempoChanges].filter((c) => c.measure <= to + 1).sort((a, b) => a.measure - b.measure).pop()
+    score.tempoChanges = close(score.tempoChanges)
+    if (after && after.measure >= from && after.measure <= to) {
+      if (from === 0) score.tempo = after.bpm
+      else score.tempoChanges = [...score.tempoChanges, { measure: from, bpm: after.bpm }].sort((a, b) => a.measure - b.measure)
+    }
+  }
   if (measureCount(score) === 0) setMeasureCount(score, 1)
 }
 
@@ -179,25 +203,25 @@ export function noteHeadsEqual(a: NoteHead[], b: NoteHead[]): boolean {
 
 // ---------- timing ----------
 export interface TempoMap {
-  mt: number
+  bars: BarMap
   tickToSec: (tick: number) => number
   secToTick: (sec: number) => number
   bpmAt: (tick: number) => number
 }
 
 export function tempoMap(score: Score, speed = 1): TempoMap {
-  const mt = measureTicks(score.timeSig)
+  const bars = barMap(score)
   const changes = [...(score.tempoChanges ?? [])].filter((c) => c.measure > 0).sort((a, b) => a.measure - b.measure)
   const segs: { tick: number; sec: number; bpm: number }[] = [{ tick: 0, sec: 0, bpm: score.tempo }]
   for (const c of changes) {
     const last = segs[segs.length - 1]
-    const tick = c.measure * mt
+    const tick = bars.startOf(c.measure)
     if (tick <= last.tick) { last.bpm = c.bpm; continue }
     segs.push({ tick, sec: last.sec + ((tick - last.tick) / PPQ) * (60 / (last.bpm * speed)), bpm: c.bpm })
   }
   const segFor = (tick: number) => { let s = segs[0]; for (const x of segs) if (x.tick <= tick) s = x; return s }
   return {
-    mt,
+    bars,
     tickToSec: (tick) => { const s = segFor(tick); return s.sec + ((tick - s.tick) / PPQ) * (60 / (s.bpm * speed)) },
     secToTick: (sec) => {
       let s = segs[0]
@@ -236,7 +260,7 @@ export function flattenPart(p: Part, timing: TempoMap): PlayNote[] {
   p.measures.forEach((m, mi) => {
     for (const e of m.events) {
       if (e.dynamic) dynVel = DYN_VEL[e.dynamic]
-      const tick = mi * timing.mt + e.start
+      const tick = timing.bars.startOf(mi) + e.start
       if (e.rest) { open.clear(); continue }
       const nextOpen = new Map<number, PlayNote>()
       const roll = p.kind !== 'drums' && e.notes.length > 1 ? e.arpeggio : undefined
@@ -268,7 +292,7 @@ export function flattenPart(p: Part, timing: TempoMap): PlayNote[] {
       nextOpen.forEach((v, k) => open.set(k, v))
     }
   })
-  ringOn(out, timing.mt)
+  ringOn(out, timing.bars)
   return out
 }
 
@@ -300,11 +324,11 @@ function repeated(n: PlayNote, e: NoteEvent, timing: TempoMap): PlayNote[] {
 }
 
 /** Let ring: notes sound until their string is played again or the let-ring passage ends. */
-function ringOn(notes: PlayNote[], mt: number): void {
+function ringOn(notes: PlayNote[], bars: BarMap): void {
   for (let i = 0; i < notes.length; i++) {
     const n = notes[i]
     if (!n.tech?.includes('letRing')) continue
-    let end = n.tick + mt
+    let end = n.tick + bars.ticksAt(n.measure)
     for (let j = i + 1; j < notes.length && notes[j].tick < end; j++) {
       const m = notes[j]
       if (m.tick <= n.tick) continue
@@ -315,7 +339,7 @@ function ringOn(notes: PlayNote[], mt: number): void {
 }
 
 export function scoreEndTick(score: Score): number {
-  return measureCount(score) * measureTicks(score.timeSig)
+  return barMap(score).startOf(measureCount(score))
 }
 
 export function newProject(score: Score, kind: Project['kind']): Project {
@@ -341,27 +365,96 @@ export function findEvent(p: Part, id: string): { mi: number; ei: number } | nul
 
 export function ticksToBeats(t: number): number { return t / PPQ }
 
-/** Re-bar a part after a time-signature change, splitting notes across new barlines with ties. */
-export function rebar(part: Part, oldMt: number, newMt: number, count: number): void {
-  const raw: NoteEvent[][] = Array.from({ length: count }, () => [])
-  part.measures.forEach((m, mi) => {
-    for (const e of m.events) {
-      if (e.rest) continue
-      let t = mi * oldMt + e.start
-      let left = e.dur
-      let first = true
-      while (left > 0) {
-        const nmi = Math.floor(t / newMt)
-        if (nmi >= count) break
-        const segEnd = Math.min(t + left, (nmi + 1) * newMt)
-        raw[nmi].push({ ...e, id: first ? e.id : uid(), start: t - nmi * newMt, dur: segEnd - t, tie: segEnd < t + left ? true : e.tie, arpeggio: first ? e.arpeggio : undefined })
-        left -= segEnd - t
-        t = segEnd
-        first = false
-      }
-    }
+/** Where a time signature applies: from bar `from` through bar `to`, up to the next change (null), or to the end of the song. */
+export interface MeterSpan { from: number; to: number | null | 'end' }
+
+/**
+ * Change the time signature from a bar on. Notes keep their place in time and the bar lines move
+ * around them, so a recording stays in sync and no note is lost.
+ *
+ * Only the bars up to the next change are rewritten. If they no longer fill whole bars, the last one
+ * is short (marked `fill`) and the section after it keeps its bar lines. A change too long to fit
+ * before the next one takes its time from the section after.
+ */
+export function setTimeSignature(score: Score, sig: TimeSig, span: MeterSpan = { from: 0, to: 'end' }, keepTime = false): void {
+  const count = measureCount(score)
+  const next: BarSig = { num: sig.num, den: sig.den }
+  if (!count) { setBarSigs(score, [next]); return }
+  const sigs = barSigs(score, count)
+  const before: Score = { ...score, timeSig: { ...score.timeSig } }
+  const old = barMap(before)
+  const newLen = measureTicks(next)
+  // the section a bar belongs to: short closing bars count as part of the section before them
+  const main = (m: number): BarSig => { while (m > 0 && sigs[m].fill) m--; return { num: sigs[m].num, den: sigs[m].den } }
+  const nextChange = (m: number) => { let i = m + 1; while (i < count && sameSig(main(i), main(i - 1))) i++; return i }
+
+  let from = Math.max(0, Math.min(count - 1, span.from))
+  const toEnd = span.to === 'end'
+  const to = span.to === null || span.to === 'end' ? null : Math.max(from, Math.min(count - 1, span.to))
+  // going back to the previous section's meter also takes back the short bar that closed it
+  if (to === null && from > 0 && sameSig(main(from - 1), next)) while (from > 0 && sigs[from - 1].fill) from--
+  const t0 = old.startOf(from)
+  let end = toEnd ? count : nextChange(to ?? from)
+  let bars = to === null ? Infinity : to - from + 1
+  if (to === null && old.startOf(end) - t0 < newLen && end < count) bars = 1
+  while (bars !== Infinity && end < count && old.startOf(end) - t0 < bars * newLen) end = nextChange(end)
+  const resume = main(bars === Infinity ? from : end - 1)
+  const trailing = bars === Infinity ? next : resume
+  while (end < count && sameSig(main(end), trailing)) end = nextChange(end)
+
+  const total = old.startOf(end) - t0
+  const made: BarSig[] = []
+  // the last sounding moment: a part-bar of silence at the end of the song is dropped, not padded to a full bar
+  let sounding = 0
+  for (const p of score.parts) p.measures.forEach((m, i) => { for (const e of m.events) if (!e.rest) sounding = Math.max(sounding, old.startOf(i) + e.start + e.dur) })
+  for (let pos = 0; pos < total;) {
+    const s = made.length < bars ? next : resume
+    const len = measureTicks(s)
+    if (pos + len > total && end < count) { made.push({ ...sigForTicks(total - pos, s), fill: true }); break }
+    if (pos + len > total && !keepTime && made.length && (bars === Infinity || made.length >= bars) && sounding <= t0 + pos) break
+    made.push(s)
+    pos += len
+  }
+  setBarSigs(score, [...sigs.slice(0, from), ...made, ...sigs.slice(end)])
+
+  const now = barMap(score)
+  for (const part of score.parts) {
+    const notes = part.measures.slice(from, end).flatMap((m, i) => m.events.filter((e) => !e.rest && e.notes.length).map((e) => ({ at: old.startOf(from + i) + e.start, e })))
+    part.measures.splice(from, end - from, ...layBars(now, notes, from, made.length))
+  }
+
+  const place = <T extends { measure: number }>(list: T[], move: (x: T) => T) => [...new Map(list.map(move).map((x) => [x.measure, x])).values()].sort((a, b) => a.measure - b.measure)
+  if (score.sections) score.sections = place(score.sections, (s) => ({ ...s, measure: now.barAt(old.startOf(s.measure)) }))
+  if (score.chords) score.chords = score.chords.map((c) => {
+    const tick = old.startOf(c.measure) + c.tick
+    const measure = now.barAt(tick)
+    return { ...c, measure, tick: tick - now.startOf(measure) }
   })
-  part.measures = raw.map((events) => normalizeMeasure({ events }, newMt))
+  if (score.tempoChanges?.length) {
+    score.tempoChanges = keepTime ? retime(before, score, from) : place(score.tempoChanges, (c) => {
+      const tick = old.startOf(c.measure), m = now.barAt(tick)
+      return { ...c, measure: Math.max(1, tick - now.startOf(m) > now.ticksAt(m) / 2 ? m + 1 : m) }
+    }).filter((c) => c.measure < measureCount(score))
+  }
+}
+
+/** Tempo changes sit on bar lines. When those move, give each bar the tempo that keeps it in time with the recording. */
+function retime(before: Score, score: Score, from: number): NonNullable<Score['tempoChanges']> {
+  const then = tempoMap(before)
+  const bars = barMap(score)
+  const changes = before.tempoChanges!.filter((c) => c.measure < from)
+  let written = then.bpmAt(Math.max(0, bars.startOf(from) - 1))
+  let start = then.tickToSec(bars.startOf(from))
+  for (let m = from; m < measureCount(score); m++) {
+    const quarters = bars.ticksAt(m) / PPQ
+    const actual = then.tickToSec(bars.startOf(m + 1))
+    if (m > 0 && Math.abs(start + (quarters * 60) / written - actual) > 0.01) {
+      const bpm = Math.round(((quarters * 60) / (actual - start)) * 10) / 10
+      if (Math.abs(bpm - written) >= 0.1) { changes.push({ measure: m, bpm }); written = bpm }
+    }
+    start += (quarters * 60) / written
+  }
+  return changes
 }
 
 /** Ticks between the notes of a rolled chord (older projects stored milliseconds). */
@@ -374,41 +467,47 @@ export function arpeggioStep(roll: Arpeggio, bpm: number): number {
 interface Placed { at: number; e: NoteEvent }
 
 /** Every note of a part on one timeline (absolute ticks). Rests are left out. */
-export function partTimeline(part: Part, mt: number): Placed[] {
-  return part.measures.flatMap((m, mi) => m.events.filter((e) => !e.rest && e.notes.length).map((e) => ({ at: mi * mt + e.start, e })))
+export function partTimeline(part: Part, bars: BarMap): Placed[] {
+  return part.measures.flatMap((m, mi) => m.events.filter((e) => !e.rest && e.notes.length).map((e) => ({ at: bars.startOf(mi) + e.start, e })))
 }
 
-/** Write a timeline back into the part's bars, tying notes over barlines; the bar count stays the same. */
-export function placeTimeline(part: Part, mt: number, list: Placed[]): void {
-  const count = part.measures.length
+/** Write a timeline into `count` bars starting at bar `from`, tying notes over barlines. */
+function layBars(bars: BarMap, list: Placed[], from: number, count: number): Measure[] {
   const raw: NoteEvent[][] = Array.from({ length: count }, () => [])
+  const first0 = bars.startOf(from)
   for (const { at, e } of [...list].sort((a, b) => a.at - b.at)) {
-    let t = Math.max(0, at)
+    let t = Math.max(first0, at)
     let left = e.dur - (t - at)
     let first = true
     while (left > 0) {
-      const mi = Math.floor(t / mt)
-      if (mi >= count) break
-      const end = Math.min(t + left, (mi + 1) * mt)
-      raw[mi].push({ ...e, id: first ? e.id : uid(), start: t - mi * mt, dur: end - t, tie: end < t + left ? true : e.tie, arpeggio: first ? e.arpeggio : undefined, dynamic: first ? e.dynamic : undefined })
+      const mi = bars.barAt(t)
+      if (mi >= from + count) break
+      const start = bars.startOf(mi)
+      const end = Math.min(t + left, bars.startOf(mi + 1))
+      raw[mi - from].push({ ...e, id: first ? e.id : uid(), start: t - start, dur: end - t, tie: end < t + left ? true : e.tie, arpeggio: first ? e.arpeggio : undefined, dynamic: first ? e.dynamic : undefined })
       left -= end - t
       t = end
       first = false
     }
   }
-  part.measures = raw.map((events) => normalizeMeasure({ events }, mt))
+  return raw.map((events, i) => normalizeMeasure({ events }, bars.ticksAt(from + i)))
+}
+
+/** Write a timeline back into the part's bars; the bar count stays the same. */
+export function placeTimeline(part: Part, bars: BarMap, list: Placed[]): void {
+  part.measures = layBars(bars, list, 0, part.measures.length)
 }
 
 /**
  * Delete events and pull everything after each one back by its length (Guitar Pro "shift back").
  * Works for notes and rests; the freed time at the end of the part becomes rest.
  */
-export function rippleDelete(part: Part, mt: number, ids: Set<string>): void {
+export function rippleDelete(part: Part, bars: BarMap, ids: Set<string>): void {
   const gaps: { at: number; dur: number }[] = []
-  part.measures.forEach((m, mi) => { for (const e of m.events) if (ids.has(e.id)) gaps.push({ at: mi * mt + e.start, dur: e.dur }) })
+  part.measures.forEach((m, mi) => { for (const e of m.events) if (ids.has(e.id)) gaps.push({ at: bars.startOf(mi) + e.start, dur: e.dur }) })
   if (!gaps.length) return
-  const kept = partTimeline(part, mt).filter((x) => !ids.has(x.e.id))
-  placeTimeline(part, mt, kept.map(({ at, e }) => ({ at: at - gaps.reduce((sum, g) => sum + (g.at < at ? g.dur : 0), 0), e })))
+  const kept = partTimeline(part, bars).filter((x) => !ids.has(x.e.id))
+  placeTimeline(part, bars, kept.map(({ at, e }) => ({ at: at - gaps.reduce((sum, g) => sum + (g.at < at ? g.dur : 0), 0), e })))
 }
 
 /** `pitch` moved `steps` staff positions (lines and spaces), taking the key signature's sharps or flats. */
@@ -425,11 +524,11 @@ export function diatonicShift(pitch: number, steps: number, keyFifths: number): 
  * Move (or copy) an event to a new place: its old spot becomes rest, and it overwrites
  * whatever is at the new spot. Notes are moved `steps` staff positions up or down.
  */
-export function moveEvent(part: Part, mt: number, id: string, to: number, opts: { steps?: number; keyFifths?: number; copy?: boolean } = {}): string | null {
-  const list = partTimeline(part, mt)
+export function moveEvent(part: Part, bars: BarMap, id: string, to: number, opts: { steps?: number; keyFifths?: number; copy?: boolean } = {}): string | null {
+  const list = partTimeline(part, bars)
   const item = list.find((x) => x.e.id === id)
   if (!item) return null
-  const total = part.measures.length * mt
+  const total = bars.startOf(part.measures.length)
   const at = Math.max(0, Math.min(total - item.e.dur, to))
   const steps = opts.steps ?? 0
   const moved: NoteEvent = {
@@ -446,6 +545,6 @@ export function moveEvent(part: Part, mt: number, id: string, to: number, opts: 
     if (xEnd > end) out.push({ at: end, e: { ...x.e, id: uid(), dur: xEnd - end } })
     return out
   })
-  placeTimeline(part, mt, [...rest, { at, e: moved }])
+  placeTimeline(part, bars, [...rest, { at, e: moved }])
   return moved.id
 }

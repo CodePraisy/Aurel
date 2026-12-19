@@ -11,7 +11,7 @@ export interface SampleFile {
   file: string
   url: string
   layer?: number // 0 = softest
-  art?: 'staccato'
+  art?: 'staccato' | 'hammer'
   piece?: string // drum kits: which drum; its files run from soft to loud
 }
 export interface SoundPack { id: string; label: string; files: SampleFile[]; credit: string }
@@ -60,6 +60,21 @@ function electricGuitar(): SoundPack {
   return { id: 'eguitar', label: 'Electric Guitar, recorded direct', files, credit: 'Electric guitar: FSBS direct by FreePats (CC0) and Black And Green Guitars by Karoryfer Samples (CC0)' }
 }
 
+/** Kept separate so offline users can still play a complete existing guitar pack. */
+function guitarTouch(): SoundPack {
+  const files: SampleFile[] = []
+  const add = (note: number, folder: string, file: string, layer: number, art?: SampleFile['art']) => {
+    files.push({ note, file, layer, art, url: `${GH}/sfzinstruments/karoryfer.black-and-green-guitars/main/Samples/green/${folder}/${file}` })
+  }
+  for (let note = 40; note <= 85; note += 3) {
+    const n = FLAT[note % 12].toLowerCase() + Math.floor(note / 12)
+    add(note, 'hammer', `hammer_${n}_rr1.wav`, 0, 'hammer')
+    add(note, 'ord', `twang_${n}_p_rr1.wav`, 0)
+    for (const rr of [1, 2]) add(note, 'ord', `twang_${n}_mf_rr${rr}.wav`, 1)
+  }
+  return { id: 'guitarTouch', label: 'Electric Guitar · dynamics and hammer-ons', files, credit: 'Black And Green Guitars by Karoryfer Samples (CC0)' }
+}
+
 /** A Jazz Bass played with the fingers, also recorded direct. */
 function jazzBass(): SoundPack {
   const roots: [number, string][] = [[25, 'db2'], [28, 'e2'], [30, 'gb2'], [33, 'a2'], [36, 'c3'], [39, 'eb3'], [42, 'gb3'], [45, 'a3'], [48, 'c4'], [51, 'eb4'], [54, 'gb4'], [57, 'a4'], [60, 'c5'], [63, 'eb5']]
@@ -86,7 +101,7 @@ function rockKit(): SoundPack {
 }
 
 /** Sounds played by a recorded instrument instead of their older General MIDI set. */
-export const RECORDED: Record<string, string> = { clean: 'eguitar', drive: 'eguitar', dist: 'eguitar', bass: 'growly', drums: 'kit' }
+export const RECORDED: Record<string, string> = { guitarDI: 'eguitar', bassDI: 'growly', clean: 'eguitar', drive: 'eguitar', dist: 'eguitar', bass: 'growly', drums: 'kit' }
 
 export const SOUND_PACKS: SoundPack[] = [
   salamander(),
@@ -95,6 +110,7 @@ export const SOUND_PACKS: SoundPack[] = [
   musyngKite('steel', 'Steel-String Acoustic', 'acoustic_guitar_steel', 40, 88),
   musyngKite('nylon', 'Nylon Guitar', 'acoustic_guitar_nylon', 40, 88),
   electricGuitar(),
+  guitarTouch(),
   jazzBass(),
   rockKit(),
   musyngKite('synthbass', 'Synth Bass', 'synth_bass_1', 24, 72),

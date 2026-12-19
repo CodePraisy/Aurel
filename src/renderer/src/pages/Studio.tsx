@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download, Sparkles, ZoomIn, ZoomOut, PanelBottom, Loader2, Check, AlertTriangle, Star, RefreshCw } from 'lucide-react'
-import { TRANSCRIPTION_SOURCES, type InstrumentKind, type Part, type Project, type TranscriptionSource } from '@shared/types'
+import { TRANSCRIPTION_SOURCES, type InstrumentKind, type Part, type Project, type TimeSig, type TranscriptionSource } from '@shared/types'
 import { applyRhythmEstimate, detectedBpm } from '@shared/rhythm'
 import { useApp, pendingProcess } from '@/store/app'
 import Rack from './studio/Rack'
@@ -12,8 +12,9 @@ import { copyLink } from '@/lib/clipboard'
 import { youtubeSourceLink } from '@shared/youtube'
 import { openContextMenu, Select } from '@/components/menu'
 import { Artwork, cx, Modal, Progress, Popover, fmtTime } from '@/components/ui'
-import { KEY_NAMES, measureTicks, INSTRUMENTS } from '@/music/theory'
-import { rebar, measureCount, transposePart } from '@/music/score'
+import { KEY_NAMES, INSTRUMENTS } from '@/music/theory'
+import { measureCount, setTimeSignature, transposePart, type MeterSpan } from '@/music/score'
+import { barMap, describeMeter } from '@/music/bars'
 import ScoreView, { hasNotes } from './studio/ScoreView'
 import { QuickTranscribeSettings } from './settings/TranscriptionSection'
 import PartsPanel, { familyIcon } from './studio/PartsPanel'
@@ -24,7 +25,7 @@ import ExportDialog from './studio/ExportDialog'
 import Waveform from './studio/Waveform'
 import { useStudioKeys } from './studio/shortcuts'
 import { ADDABLE } from './Dialogs'
-import TimeSignaturePicker, { parseTimeSignature } from './studio/TimeSignaturePicker'
+import MeterDialog from './studio/MeterDialog'
 import { ArpeggioEditor, SectionEditor, TransposeEditor } from './studio/ScoreEditDialogs'
 
 function stored(key: string, def: number): number { try { const v = localStorage.getItem(key); return v ? +v : def } catch { return def } }
@@ -82,6 +83,7 @@ export default function Studio({ projectId }: { projectId: string }) {
   const [transcribeOpen, setTranscribeOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [rhythmField, setRhythmField] = useState<RhythmField | null>(null)
+  const [meterAt, setMeterAt] = useState<{ from: number; to: number } | null>(null) // bars the time signature dialog opens on
   const [rollTarget, setRollTarget] = useState<{ partId: string; eventId: string } | null>(null)
   const [sectionBar, setSectionBar] = useState<number | null>(null)
   const [transposeTarget, setTransposeTarget] = useState<'score' | 'playback' | null>(null)
@@ -149,18 +151,25 @@ export default function Studio({ projectId }: { projectId: string }) {
   const rollChord = rollTarget && s.parts.find((part) => part.id === rollTarget.partId)?.measures
     .flatMap((m) => m.events).find((event) => event.id === rollTarget.eventId)
 
-  const setTimeSig = (num: number, den: number) => {
-    if (num === s.timeSig.num && den === s.timeSig.den) return
-    const oldMt = measureTicks(s.timeSig)
-    const newMt = measureTicks({ num, den })
-    const count = Math.max(1, Math.ceil((measureCount(s) * oldMt) / newMt))
-    edit((sc) => { for (const part of sc.parts) rebar(part, oldMt, newMt, count); sc.timeSig = { num, den } })
+  /** Open the time signature dialog on a bar, else the selected bars, else the one being played. */
+  const editMeter = (measure?: number) => {
+    const { range, cursor } = useProject.getState()
+    const bar = Math.max(0, Math.min(measureCount(s) - 1, measure ?? cursor?.measure ?? barMap(s).barAt(player.getTick())))
+    setMeterAt(range && (measure === undefined || (measure >= range.from && measure <= range.to)) ? range : { from: bar, to: bar })
+    setRhythmField('meter')
+  }
+  const editRhythm = (field: RhythmField) => (field === 'meter' ? editMeter() : setRhythmField(field))
+  const setTimeSig = (sig: TimeSig, span: MeterSpan) => {
+    const before = barMap(s)
+    edit((sc) => setTimeSignature(sc, sig, span, !!p.audio))
     const st = useProject.getState()
     if (st.cursor && st.project) {
-      const at = st.cursor.measure * oldMt + st.cursor.tick
-      const measure = Math.min(count - 1, Math.floor(at / newMt))
+      const after = barMap(st.project.score)
+      const at = before.startOf(st.cursor.measure) + st.cursor.tick
+      const measure = Math.min(measureCount(st.project.score) - 1, after.barAt(at))
+      const tick = at - after.startOf(measure)
       const part = st.project.score.parts.find((x) => x.id === st.cursor!.partId)
-      const event = part?.measures[measure]?.events.find((e) => e.start <= at % newMt && e.start + e.dur > at % newMt)
+      const event = part?.measures[measure]?.events.find((e) => e.start <= tick && e.start + e.dur > tick)
       if (part) st.select(part.id, measure, event?.id ?? null, event?.start ?? 0)
       st.setRange(null)
     }
@@ -184,7 +193,7 @@ export default function Studio({ projectId }: { projectId: string }) {
   const editOnRightClick = (field: RhythmField) => (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    setRhythmField(field)
+    editRhythm(field)
   }
 
   return (
@@ -221,7 +230,7 @@ export default function Studio({ projectId }: { projectId: string }) {
                   <Select value={s.keyFifths} onChange={(v) => edit((sc) => { sc.keyFifths = v })} options={KEY_NAMES.map((k, i) => ({ value: i - 7, label: k }))} />
                 </label>
                 <div><div className="label mb-1">Time</div>
-                  <button className="field !h-8 text-left" title="Edit time signature" onClick={() => { closeDetails(); setRhythmField('meter') }}>{s.timeSig.num}/{s.timeSig.den}</button>
+                  <button className="field !h-8 text-left" title="Edit time signature" onClick={() => { closeDetails(); editMeter() }}><span className="block truncate">{describeMeter(s)}</span></button>
                 </div>
               </div>
               {p.audio && (
@@ -297,7 +306,7 @@ export default function Studio({ projectId }: { projectId: string }) {
           {hasParts && !lyricsMode && hasNotation ? (
             <>
               <Toolbar project={p} onEditArpeggio={editArpeggio} onTranspose={() => setTransposeTarget('score')} />
-              <div className="flex-1 min-h-0"><ScoreView project={sheetProject} loop={loop} onEditArpeggio={editArpeggio} onEditSection={setSectionBar} /></div>
+              <div className="flex-1 min-h-0"><ScoreView project={sheetProject} loop={loop} onEditArpeggio={editArpeggio} onEditSection={setSectionBar} onEditMeter={editMeter} /></div>
               {showInst && !singerView && (
                 <>
                   <div className="h-1 -mb-0.5 cursor-row-resize hover:bg-accent/40 z-10" onMouseDown={dragInst} />
@@ -306,14 +315,15 @@ export default function Studio({ projectId }: { projectId: string }) {
               )}
             </>
           ) : !hasParts ? (
-            <EmptyStudio project={p} running={!!job || !!installJob} stage={job?.stage ?? (installJob ? 'Installing' : undefined)} pct={(job ?? installJob)?.pct} onTranscribe={startTranscription} onEditRhythm={setRhythmField} />
+            <EmptyStudio project={p} running={!!job || !!installJob} stage={job?.stage ?? (installJob ? 'Installing' : undefined)} pct={(job ?? installJob)?.pct} onTranscribe={startTranscription} onEditRhythm={editRhythm} />
           ) : null}
           {hasParts && lyricsMode && <VocalWords project={p} />}
           {hasParts && p.audio && <div className="wave-strip shrink-0 border-t border-line px-4 py-1"><Waveform project={p} height={34} /></div>}
         </section>
       </div>
-      <Transport project={p} onEditRhythm={setRhythmField} onTranspose={() => setTransposeTarget('playback')} />
-      {rhythmField && <RhythmEditor field={rhythmField} project={p} onClose={() => setRhythmField(null)} setTempo={setTempo} setTimeSig={setTimeSig} />}
+      <Transport project={p} onEditRhythm={editRhythm} onTranspose={() => setTransposeTarget('playback')} />
+      {rhythmField === 'tempo' && <TempoEditor project={p} onClose={() => setRhythmField(null)} setTempo={setTempo} />}
+      {rhythmField === 'meter' && <MeterDialog project={p} at={meterAt} onClose={() => setRhythmField(null)} onApply={setTimeSig} />}
       {rollTarget && rollChord && <ArpeggioEditor current={rollChord.arpeggio} bpm={p.score.tempo} onClose={() => setRollTarget(null)} onApply={(roll) => {
         edit((score) => {
           const part = score.parts.find((x) => x.id === rollTarget.partId)
@@ -339,36 +349,26 @@ export default function Studio({ projectId }: { projectId: string }) {
   )
 }
 
-function RhythmEditor({ field, project, onClose, setTempo, setTimeSig }: {
-  field: RhythmField; project: Project; onClose: () => void; setTempo: (bpm: number, linkAudio: boolean) => void; setTimeSig: (num: number, den: number) => void
-}) {
+function TempoEditor({ project, onClose, setTempo }: { project: Project; onClose: () => void; setTempo: (bpm: number, linkAudio: boolean) => void }) {
   const [bpm, setBpm] = useState(String(Math.round(project.score.tempo)))
   const [linkAudio, setLinkAudio] = useState(project.audio?.tempoLinked ?? false)
   const detected = detectedBpm(project)
-  const [meter, setMeter] = useState(`${project.score.timeSig.num}/${project.score.timeSig.den}`)
-  const tempo = field === 'tempo'
-  const timeSig = parseTimeSignature(meter)
   return (
-    <Modal open onClose={onClose} title={tempo ? 'Change tempo' : 'Change time signature'} width={330}>
+    <Modal open onClose={onClose} title="Change tempo" width={330}>
       <form onSubmit={(e) => {
         e.preventDefault()
-        if (tempo) setTempo(Number(bpm), linkAudio)
-        else if (timeSig) setTimeSig(timeSig.num, timeSig.den)
+        setTempo(Number(bpm), linkAudio)
         onClose()
       }}>
-        {tempo ? (
           <div className="space-y-3">
             <label className="block"><div className="label mb-1.5">Score tempo (BPM)</div><input type="number" className="field" min={20} max={300} step={1} value={bpm} onChange={(e) => setBpm(e.target.value)} autoFocus onFocus={(e) => e.target.select()} required /></label>
             <TapTempo onTempo={(t) => setBpm(String(t))} />
             {detected !== undefined && <button type="button" className="btn-soft" onClick={() => setBpm(String(detected))}>Use detected BPM ({detected})</button>}
             {project.audio && <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={linkAudio} onChange={(e) => setLinkAudio(e.target.checked)} /> Change recording speed with BPM</label>}
           </div>
-        ) : (
-          <div><div className="label mb-1.5">Beats per measure / note value</div><TimeSignaturePicker value={meter} onChange={setMeter} /></div>
-        )}
         <div className="flex justify-end gap-2 mt-4">
           <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn-primary" disabled={!tempo && !timeSig}>Apply</button>
+          <button type="submit" className="btn-primary">Apply</button>
         </div>
       </form>
     </Modal>

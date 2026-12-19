@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Project } from '@shared/types'
 import { player } from '@/audio/player'
-import { measureTicks } from '@/music/theory'
+import { barMap } from '@/music/bars'
 import { LYRIC_LINE, lyricLines, lyricTimestamp, lyricTiming, lyricWidth, placeLyrics, type LyricWord } from '@/music/lyrics'
 import { xForTick, type ScoreLayout } from '@/notation/render'
 import { useProject } from '@/store/project'
@@ -43,19 +43,19 @@ export default function VocalWords({ project, layout }: { project: Project; layo
     </button>
   }
   if (layout) {
-    const mt = measureTicks(project.score.timeSig)
+    const bars = barMap(project.score)
     return <div className="absolute inset-0 pointer-events-none" aria-label="Lyrics beneath the score">
       {layout.systems.map((system, index) => {
         const first = system.measures[0].index
-        const start = first * mt
-        const end = (system.measures.at(-1)!.index + 1) * mt
+        const start = bars.startOf(first)
+        const end = bars.startOf(system.measures.at(-1)!.index + 1)
         const words = (lyrics?.words ?? []).map((word, wi) => ({ word, wi, tick: timing.toTick(word.start) })).filter((w) => w.tick >= start && w.tick < end)
         if (!words.length) return null
         // where each word is sung: on the singer's note when one starts there, else between the beats around it
         const sung = system.rows.filter((row) => row.partId === part.id).flatMap((row) => row.events).filter((e) => !e.rest)
         const placed = placeLyrics(words.map(({ word, tick }) => {
-          const mi = Math.min(system.measures.at(-1)!.index, Math.floor(tick / mt))
-          const inBar = tick - mi * mt
+          const mi = Math.min(system.measures.at(-1)!.index, bars.barAt(tick))
+          const inBar = tick - bars.startOf(mi), mt = bars.ticksAt(mi)
           const note = sung.find((e) => e.measure === mi && Math.abs(e.start - inBar) <= mt / 32)
           return { x: note ? note.x : xForTick(system, mi, inBar, mt) ?? system.measures[0].noteX, width: lyricWidth(word.text) }
         }))

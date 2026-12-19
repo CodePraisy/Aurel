@@ -5,6 +5,10 @@ import type { Collection, EngineStatus, JobUpdate, LibraryEntry, Project, Rhythm
 export interface ImportResult { projectId: string; duplicate?: boolean }
 export interface FileFilter { name: string; extensions: string[] }
 
+/** What the export panel shows when it opens in its own window. Bars count from 0; none means the whole song. */
+export interface ExportWindowParams { projectId: string; tab: 'file' | 'daw'; range?: { from: number; to: number } }
+export type ExportEvent = { type: 'changed' } | { type: 'drag'; name: string }
+
 /** The full surface exposed to the renderer through the preload bridge. */
 export interface AurelApi {
   platform: string
@@ -67,6 +71,19 @@ export interface AurelApi {
     previewPdf(projectId: string, opts: { partIds: string[] | null; mode: string; from?: number; to?: number; scale?: number; spacing?: number }): Promise<void>
     pdf(projectId: string, path: string, opts: { partIds: string[] | null; mode: string; from?: number; to?: number; scale?: number; spacing?: number }): Promise<void>
     openPath(path: string): Promise<void>
+    /** Put notes on the MIDI clipboard, which FL Studio's piano roll can paste. */
+    copyMidi(data: Uint8Array): Promise<void>
+    /** Start dragging a MIDI file out of the window. Call it from a dragstart event. */
+    dragMidi(name: string, data: Uint8Array): void
+    /** Keep a render in the Music folder; returns its path. */
+    saveAudio(song: string, name: string, wav: Uint8Array): Promise<string>
+    /** Start dragging a file that saveAudio made. */
+    dragAudio(path: string): void
+    openWindow(params: ExportWindowParams): Promise<void>
+    windowParams(): Promise<ExportWindowParams | null>
+    /** Keep the export window above other windows. */
+    pinWindow(on: boolean): Promise<void>
+    onEvent(cb: (e: ExportEvent) => void): () => void
   }
   print: {
     ready(): void

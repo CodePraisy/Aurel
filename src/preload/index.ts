@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { AurelApi } from '@shared/api'
+import type { AurelApi, ExportEvent } from '@shared/api'
 import type { JobUpdate } from '@shared/types'
 import type { VstEvent } from '@shared/sounds'
 
@@ -68,7 +68,19 @@ const api: AurelApi = {
     writeAudio: (path, wav, format) => i('export:writeAudio', path, wav, format),
     previewPdf: (id, opts) => i('export:previewPdf', id, opts),
     pdf: (id, path, opts) => i('export:pdf', id, path, opts),
-    openPath: (p) => i('export:openPath', p)
+    openPath: (p) => i('export:openPath', p),
+    copyMidi: (data) => i('export:copyMidi', data),
+    dragMidi: (name, data) => ipcRenderer.send('export:dragMidi', name, data),
+    saveAudio: (song, name, wav) => i('export:saveAudio', song, name, wav),
+    dragAudio: (path) => ipcRenderer.send('export:dragAudio', path),
+    openWindow: (params) => i('export:openWindow', params),
+    windowParams: () => i('export:windowParams'),
+    pinWindow: (on) => i('export:pinWindow', on),
+    onEvent: (cb) => {
+      const fn = (_: unknown, e: ExportEvent) => cb(e)
+      ipcRenderer.on('export:event', fn)
+      return () => ipcRenderer.removeListener('export:event', fn)
+    }
   },
   print: {
     ready: () => ipcRenderer.send('print:ready'),

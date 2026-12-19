@@ -31,3 +31,28 @@ export function peakNormalize(channels: Float32Array[], target = 0.966): void {
   const g = target / peak
   for (const ch of channels) for (let i = 0; i < ch.length; i++) ch[i] *= g
 }
+
+/** Prevent integer clipping on coincident peaks without turning down the entire mix.
+ * A 3 ms lookahead is possible offline with no delay. Link the stereo channels.
+ */
+export function guardPeaks(channels: Float32Array[], sampleRate: number): void {
+  const length = channels[0].length
+  const step = Math.round(sampleRate * 0.003)
+  const gains = new Float64Array(Math.ceil(length / step) + 1).fill(1)
+  for (let start = 0, block = 0; start < length; start += step, block++) {
+    let peak = 1
+    const end = Math.min(start + step, length)
+    for (const ch of channels) for (let i = start; i < end; i++) peak = Math.max(peak, Math.abs(ch[i]))
+    // Both ends of the ramp must be safe for every sample in this block.
+    gains[block] = Math.min(gains[block], 1 / peak)
+    gains[block + 1] = 1 / peak
+  }
+  const release = Math.exp(-step / (sampleRate * 0.055))
+  for (let b = 0; b + 1 < gains.length; b++) {
+    if (gains[b] === 1 && gains[b + 1] === 1) continue
+    gains[b + 1] = Math.min(gains[b + 1], 1 - (1 - gains[b]) * release)
+    const slope = (gains[b + 1] - gains[b]) / step
+    const start = b * step, end = Math.min(start + step, length)
+    for (const ch of channels) for (let i = start; i < end; i++) ch[i] *= gains[b] + (i - start) * slope
+  }
+}

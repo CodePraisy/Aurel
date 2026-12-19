@@ -117,6 +117,24 @@ describe('how notes are played', () => {
     expect(play(guitar([{ frets: [[1, 12]], tech: ['harmonic'] }, { frets: [[1, 7]], tech: ['harmonic'] }])).map((n) => n.pitch)).toEqual([76, 83])
   })
 
+  it('keeps electric chords tight and lets only unmuted strings ring across a change of string', () => {
+    const s = guitar([
+      { frets: [[6, 0], [5, 2], [4, 2]] }, { frets: [[3, 2]] },
+      { frets: [[3, 4]] }, { frets: [[5, 0]], tech: ['palmMute'] }, { frets: [[4, 2]] }
+    ])
+    const opts = voiceNotes(s.parts[0], play(s))
+    expect(opts.slice(0, 3).every((o) => o.rhythm && o.ringAcross)).toBe(true)
+    expect(opts[2].lag! - opts[0].lag!).toBeLessThan(0.006)
+    expect(opts.slice(3).some((o) => o.rhythm || o.ringAcross)).toBe(false)
+  })
+
+  it('separates simultaneous guitars when tracks alternate clean and driven sounds', () => {
+    const tracks = [27, 29, 26, 29].map((program, i) =>
+      String.raw`\track "G${i}" \staff {tabs} \instrument ${program} :1 0.6 |`)
+    const { score } = load(tracks.join('\n'))
+    expect(score.parts.map((p) => p.pan)).toEqual([-0.55, -0.55, 0.55, 0.55])
+  })
+
   it('hammers, slides and strums the same way every time', () => {
     const s = guitar([{ frets: [[3, 5]], tech: ['hammer'] }, { frets: [[3, 7]], tech: ['slide'] }, { frets: [[3, 9]] }, { frets: [[6, 0], [5, 2], [4, 2]] }])
     const v = voiceNotes(s.parts[0], play(s))
@@ -152,6 +170,15 @@ describe('writing tabs', () => {
 })
 
 describe('recorded instruments', () => {
+  it('has a recorded hammer and three picked takes at every additional guitar root', () => {
+    const files = packFor('guitarTouch')!.files
+    for (let root = 40; root <= 85; root += 3) {
+      const takes = files.filter((f) => f.note === root)
+      expect(takes.filter((f) => f.art === 'hammer')).toHaveLength(1)
+      expect(takes.filter((f) => !f.art).map((f) => f.layer)).toEqual([0, 1, 1])
+    }
+  })
+
   it('lists files that can be downloaded and stored safely', () => {
     for (const p of [...SOUND_PACKS, ...OLD_PACKS]) {
       expect(new Set(p.files.map((f) => f.file)).size).toBe(p.files.length)
@@ -162,7 +189,11 @@ describe('recorded instruments', () => {
     }
     for (const [sound, pack] of Object.entries(RECORDED)) {
       expect(SOUND_PACKS.some((p) => p.id === pack)).toBe(true)
-      expect(packFor(sound)).toBeTruthy() // the older set still plays until the recordings are here
+      if (sound === 'guitarDI' || sound === 'bassDI') {
+        // A pre-amplified MIDI fallback would put two amps in series.
+        expect(packFor(sound)).toBeUndefined()
+        expect(pack).toBe(sound === 'guitarDI' ? 'eguitar' : 'growly')
+      } else expect(packFor(sound)).toBeTruthy() // the older set still plays until the recordings are here
       expect(SOUND_PACKS.some((p) => p.id === sound)).toBe(false)
     }
   })

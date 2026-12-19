@@ -4,6 +4,7 @@ import { tabToScore, snapBeat } from '@/music/guitarpro'
 import { flattenPart, newScore, overwrite, tempoMap } from '@/music/score'
 import { scoreToMusicXml } from '@/music/musicxml'
 import { decompose, drumPiece, durInfo, measureTicks, tripletBase } from '@/music/theory'
+import { barMap } from '@/music/bars'
 import { pitchAt } from '@/music/tab'
 import { PPQ, type Part, type Score } from '@shared/types'
 
@@ -16,17 +17,17 @@ const load = (tex: string) => tabToScore(gpFile(tex), 'fallback')
 const played = (s: Score, p: Part) => flattenPart(p, tempoMap(s)).map((n) => [n.tick, n.dur, n.pitch])
 
 function checkMeasures(s: Score): void {
-  const mt = measureTicks(s.timeSig)
+  const bars = barMap(s)
   for (const p of s.parts) {
     expect(p.measures.length).toBe(s.parts[0].measures.length)
-    for (const m of p.measures) {
+    for (const [i, m] of p.measures.entries()) {
       let pos = 0
       for (const e of m.events) {
         expect(e.start).toBe(pos)
         expect(durInfo(e.dur) || tripletBase(e.dur)).toBeTruthy()
         pos += e.dur
       }
-      expect(pos).toBe(mt)
+      expect(pos).toBe(bars.ticksAt(i))
     }
   }
 }
@@ -90,13 +91,14 @@ describe('Guitar Pro import', () => {
     expect(warnings.join()).toContain('Unusual rhythms')
   })
 
-  it('keeps every note when the meter changes, and says the bar lines moved', () => {
+  it('keeps the bars of a song that changes meter', () => {
     const { score, warnings } = load(`\\track "G" \\staff {tabs} \\instrument 25
 \\ts 4 4 :4 0.1 1.1 2.1 3.1 | \\ts 3 4 5.1 6.1 7.1 | \\ts 4 4 8.1 9.1 10.1 11.1 | 0.1 0.1 0.1 0.1`)
     checkMeasures(score)
     expect(score.timeSig).toEqual({ num: 4, den: 4 })
+    expect(score.timeSigChanges).toEqual([{ measure: 1, num: 3, den: 4 }, { measure: 2, num: 4, den: 4 }])
     expect(played(score, score.parts[0]).map((n) => n[0])).toEqual(Array.from({ length: 15 }, (_, i) => i * PPQ))
-    expect(warnings.join()).toContain('time signature changes')
+    expect(warnings).toEqual([])
   })
 
   it('reads drums as General MIDI pitches', () => {

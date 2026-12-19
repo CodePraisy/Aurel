@@ -6,7 +6,7 @@ import { packInUse, packReady, playSample, loadPack } from './samples'
 import { buildAmp, buildKitBus } from './amp'
 import { customSound, customSounds } from './custom'
 
-export type BuiltinSoundId = 'piano' | 'epiano' | 'organ' | 'nylon' | 'steel' | 'clean' | 'drive' | 'dist' | 'bass' | 'synthbass' | 'drums' | 'voice' | 'strings' | 'brass' | 'reed' | 'lead' | 'pad' | 'sine'
+export type BuiltinSoundId = 'piano' | 'epiano' | 'organ' | 'nylon' | 'steel' | 'clean' | 'drive' | 'dist' | 'guitarDI' | 'bassDI' | 'bass' | 'synthbass' | 'drums' | 'voice' | 'strings' | 'brass' | 'reed' | 'lead' | 'pad' | 'sine'
 /** A built-in sound, or one of the user's own instruments (`custom:<id>`). */
 export type SoundId = BuiltinSoundId | `custom:${string}`
 
@@ -19,6 +19,8 @@ export const SOUNDS: { id: BuiltinSoundId; label: string; for: InstrumentKind[] 
   { id: 'clean', label: 'Clean Electric', for: ['clean-guitar'] },
   { id: 'dist', label: 'Distortion Guitar', for: ['distorted-guitar'] },
   { id: 'drive', label: 'Overdrive Guitar', for: ['distorted-guitar', 'clean-guitar'] },
+  { id: 'guitarDI', label: 'Guitar DI', for: ['distorted-guitar', 'clean-guitar'] },
+  { id: 'bassDI', label: 'Bass DI', for: ['bass'] },
   { id: 'bass', label: 'Finger Bass', for: ['bass'] },
   { id: 'synthbass', label: 'Synth Bass', for: ['bass', 'synth'] },
   { id: 'drums', label: 'Studio Kit', for: ['drums'] },
@@ -53,6 +55,9 @@ export interface NoteOpts {
   bend?: number
   bendType?: BendType
   dead?: boolean // muted string
+  rhythm?: boolean // multi-string rhythm stroke
+  ringAcross?: boolean // the pick moves to another string
+  connected?: boolean // the next attack immediately replaces this note
   lag?: number // seconds behind the beat (strumming, human timing)
   swell?: number // loudness factor
   slideTo?: number // semitones to glide over the note's tail
@@ -250,17 +255,6 @@ function drumBuf(ctx: BaseAudioContext, id: string): AudioBuffer {
   return b
 }
 
-const curveCache = new Map<number, Float32Array>()
-function driveCurve(amount: number): Float32Array {
-  const hit = curveCache.get(amount)
-  if (hit) return hit
-  const n = 2048
-  const c = new Float32Array(n)
-  for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.tanh(x * amount) / Math.tanh(amount) }
-  curveCache.set(amount, c)
-  return c
-}
-
 // ---------- voices ----------
 export interface Voice { stop(at: number): void; end: number }
 
@@ -437,24 +431,31 @@ function voiceAah(ctx: BaseAudioContext, dest: AudioNode, pitch: number, when: n
 /** Per-part effect chain (e.g. amp distortion) shared by all of the part's notes. */
 export function partInsert(ctx: BaseAudioContext, sound: SoundId, out: AudioNode): AudioNode {
   const pack = packInUse(sound)
-  if (pack === 'eguitar' || pack === 'growly') return buildAmp(ctx, sound as 'clean' | 'drive' | 'dist' | 'bass', out)
-  if (pack === 'kit') return buildKitBus(ctx, out)
-  if ((sound === 'drive' || sound === 'dist') && !packReady(sound)) {
-    const pre = ctx.createGain(); pre.gain.value = 3.5
-    const ws = ctx.createWaveShaper(); ws.curve = driveCurve(4) as Float32Array<ArrayBuffer>; ws.oversample = '2x'
-    const cab = ctx.createBiquadFilter(); cab.type = 'lowpass'; cab.frequency.value = 4200; cab.Q.value = 0.9
-    const hpf = ctx.createBiquadFilter(); hpf.type = 'highpass'; hpf.frequency.value = 90
-    const mid = ctx.createBiquadFilter(); mid.type = 'peaking'; mid.frequency.value = 900; mid.gain.value = 4
-    const post = ctx.createGain(); post.gain.value = 0.32
-    pre.connect(hpf).connect(ws).connect(mid).connect(cab).connect(post).connect(out)
-    return pre
+  if (sound === 'guitarDI' || sound === 'bassDI') {
+    // Leave input headroom for chord peaks and downstream amp plug-ins.
+    const trim = ctx.createGain()
+    trim.gain.value = sound === 'bassDI' ? 0.62 : 0.42
+    trim.connect(out)
+    return trim
   }
-  if (sound === 'clean') {
-    const ch = ctx.createBiquadFilter(); ch.type = 'peaking'; ch.frequency.value = 2500; ch.gain.value = 3
-    ch.connect(out)
-    return ch
+  if (pack === 'kit') return buildKitBus(ctx, out)
+  if ((sound === 'clean' || sound === 'drive' || sound === 'dist' || sound === 'bass') && (!pack || pack === 'eguitar' || pack === 'growly')) {
+    return buildAmp(ctx, sound, out)
   }
   return out
+}
+
+const pairs = new WeakMap<AudioNode, [GainNode, GainNode]>()
+/** Separate pickup feeds, shared across all strings of a double-tracked riff. */
+function stereoInputs(ctx: BaseAudioContext, dest: AudioNode): [GainNode, GainNode] {
+  const hit = pairs.get(dest)
+  if (hit) return hit
+  const merger = ctx.createChannelMerger(2)
+  const inputs: [GainNode, GainNode] = [ctx.createGain(), ctx.createGain()]
+  inputs.forEach((input, i) => input.connect(merger, 0, i))
+  merger.connect(dest)
+  pairs.set(dest, inputs)
+  return inputs
 }
 
 /** Schedule one note. Returns a handle so live playback can cut notes on stop. */
@@ -470,10 +471,26 @@ export function playNote(ctx: BaseAudioContext, dest: AudioNode, sound: SoundId,
   const recorded = ['eguitar', 'growly'].includes(packInUse(sound) ?? '')
   if (sound !== 'sine' && (recorded || !o.tech?.includes('harmonic'))) {
     if (packReady(sound)) {
-      const h = playSample(ctx, dest, sound, pitch, when, len, v, { palmMute: pm, legato: o.legato, staccato: o.staccato, dead: o.dead })
+      const double = recorded && sound === 'dist' && (o.rhythm || pm)
+      const feeds = double ? stereoInputs(ctx, dest) : [dest]
+      const hits = feeds.map((feed, side) => {
+        const delay = side ? Math.min(0.009, len * 0.08) : 0
+        const h = playSample(ctx, feed, sound, pitch, when + delay, len - delay, v, {
+          palmMute: pm, legato: o.legato, staccato: o.staccato, dead: o.dead, connected: o.connected, side,
+          ringAcross: o.ringAcross && (sound === 'clean' || sound === 'guitarDI')
+        })
+        if (h && sound !== 'drums') applyPitchFx(h.src.detune, ctx, when + delay, len - delay, o)
+        return h
+      })
+      const h = hits[0]
       if (h) {
-        if (sound !== 'drums') applyPitchFx(h.src.detune, ctx, when, len, o)
-        return { end: h.end, stop: (at) => { h.gain.gain.cancelScheduledValues(at); h.gain.gain.setTargetAtTime(0, at, 0.03); try { h.src.stop(at + 0.15) } catch { /* stopped */ } } }
+        return { end: Math.max(h.end, hits[1]?.end ?? 0), stop: (at) => {
+          for (const hit of hits) if (hit) {
+            hit.gain.gain.cancelScheduledValues(at)
+            hit.gain.gain.setTargetAtTime(0, at, 0.009)
+            hit.src.stop(at + 0.07)
+          }
+        } }
       }
     } else void loadPack(sound)
   }
@@ -483,8 +500,9 @@ export function playNote(ctx: BaseAudioContext, dest: AudioNode, sound: SoundId,
   switch (sound) {
     case 'piano': return playBuffer(ctx, dest, pianoBuf(ctx, pitch, v > 90 ? 2 : v > 55 ? 1 : 0), when, len, amp * 0.55, 0.18, 1, o)
     case 'epiano': return playBuffer(ctx, dest, epianoBuf(ctx, pitch), when, len, amp * 0.4, 0.15, 1, o)
+    case 'guitarDI': case 'bassDI':
     case 'steel': case 'nylon': case 'clean': case 'drive': case 'dist': case 'bass': {
-      const cfg = { steel: [0.75, 4, 0.35], nylon: [0.35, 3.2, 0.5], clean: [0.55, 4.5, 0], drive: [0.6, 5, 0], dist: [0.6, 5, 0], bass: [0.28, 5, 0] }[sound] as [number, number, number]
+      const cfg = { guitarDI: [0.55, 4.5, 0], bassDI: [0.28, 5, 0], steel: [0.75, 4, 0.35], nylon: [0.35, 3.2, 0.5], clean: [0.55, 4.5, 0], drive: [0.6, 5, 0], dist: [0.6, 5, 0], bass: [0.28, 5, 0] }[sound] as [number, number, number]
       let filter: BiquadFilterNode | undefined
       if (pm) { filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = sound === 'bass' ? 500 : 1100 }
       const buf = pluck(ctx, pitch, o.legato ? cfg[0] * 0.6 : cfg[0], cfg[1], cfg[2])

@@ -127,7 +127,7 @@ export default function FxChainEditor({ chain: unordered, onChange, onNativeSave
   const hasBoth = chain.some((s) => s.type === 'vst3') && chain.some((s) => s.type !== 'vst3')
   return (
     <div className="space-y-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Select width={180} value="" options={[{ value: '', label: 'Add built-in effect' }, ...effects]} onChange={(type) => {
           if (type) onChange([...chain, newFx(type as FxType)])
         }} />
@@ -159,7 +159,7 @@ export default function FxChainEditor({ chain: unordered, onChange, onNativeSave
               onNativeSave?.(next)
             }} />
           </> : (
-            <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1.5">
               {FX_DEFS[slot.type].params.map((d) => {
                 const value = slot.params[d.k] ?? d.def
                 return <label key={d.k} className="flex items-center gap-2 text-[11.5px]">

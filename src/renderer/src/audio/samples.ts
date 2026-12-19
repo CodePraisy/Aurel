@@ -2,13 +2,14 @@ import { packFor, customId, RECORDED, type SampleFile } from '@shared/sounds'
 import { customSound, onCustomSoundsChanged } from './custom'
 import { api } from '@/lib/api'
 import { drumPiece } from '@/music/theory'
+import { bySoftness, pickTake, roll, FIXED_PITCH } from './drumKit'
 
 type State = 'missing' | 'loading' | 'ready'
 /** One recording, and the gain that brings it to its pack's common loudness. */
 interface Take { buf: AudioBuffer; level: number }
 /** The recordings of one note played one way, from soft to loud; each layer holds alternate takes. */
 interface Zone { note: number; layers: Take[][]; next: number }
-interface Bank { sustain: Zone[]; staccato: Zone[]; drums: Map<string, Take[]>; next: Map<string, number> }
+interface Bank { sustain: Zone[]; hammer: Zone[]; staccato: Zone[]; drums: Map<string, Take[]> }
 
 const banks = new Map<string, Bank>() // by pack
 const bankLoads = new Map<string, Promise<Bank>>()
@@ -67,12 +68,12 @@ async function loadBank(pack: string, files: SampleFile[], url: (file: string) =
       takes.set(f, recorded ? prepare(buf, pack) : { buf, level: 1 })
     }
   }))
-  const bank: Bank = { sustain: [], staccato: [], drums: new Map(), next: new Map() }
+  const bank: Bank = { sustain: [], hammer: [], staccato: [], drums: new Map() }
   // in the order of the list, whatever order they arrived in
   for (const f of files) {
     const take = takes.get(f)!
     if (f.piece) { bank.drums.set(f.piece, [...(bank.drums.get(f.piece) ?? []), take]); continue }
-    const zones = f.art === 'staccato' ? bank.staccato : bank.sustain
+    const zones = bank[f.art ?? 'sustain']
     let z = zones.find((x) => x.note === f.note)
     if (!z) { z = { note: f.note, layers: [], next: 0 }; zones.push(z) }
     ;(z.layers[f.layer ?? 0] ??= []).push(take)
@@ -99,16 +100,20 @@ export function loadPack(id: string): Promise<boolean> {
         if (!found) throw new Error('not downloaded')
         pack = found
       }
+      // The optional performances load alongside the basic DI. An incomplete
+      // download must never send an otherwise playable guitar back to MIDI.
+      const extra = pack === 'eguitar' ? loadPack('guitarTouch') : undefined
       if (!banks.has(pack)) {
         // several sounds can share one pack: load it once
         let load = bankLoads.get(pack)
         if (!load) {
           const files = own ? own.samples.map((s): SampleFile => ({ note: s.note, file: s.file, url: '' })) : packFor(pack)!.files
-          load = loadBank(pack, files, (file) => (own ? api.sounds.customUrl(customId(id)!, file) : api.sounds.url(pack, file)), Object.values(RECORDED).includes(pack))
+          load = loadBank(pack, files, (file) => (own ? api.sounds.customUrl(customId(id)!, file) : api.sounds.url(pack, file)), pack === 'guitarTouch' || Object.values(RECORDED).includes(pack))
           bankLoads.set(pack, load)
         }
         try { banks.set(pack, await load) } finally { bankLoads.delete(pack) }
       }
+      if (extra) await extra
       using.set(id, pack)
       states.set(id, 'ready')
       emit()
@@ -132,14 +137,18 @@ onCustomSoundsChanged((ids) => {
 
 /** Forget loaded state (after a download finishes) so packs are re-read from disk. */
 export function resetMissing(): void {
-  for (const [k, v] of states) if (v === 'missing' || (v === 'ready' && RECORDED[k] && using.get(k) !== RECORDED[k])) states.delete(k)
+  for (const [id, state] of states) {
+    const pack = using.get(id)
+    const upgrade = RECORDED[id] && (pack !== RECORDED[id] || (pack === 'eguitar' && !banks.has('guitarTouch')))
+    if (state === 'missing' || (state === 'ready' && upgrade)) states.delete(id)
+  }
 }
 
 const RELEASE: Record<string, number> = { piano: 0.35, epiano: 0.3, organ: 0.08, steel: 0.18, nylon: 0.18, clean: 0.15, drive: 0.12, dist: 0.12, bass: 0.12, synthbass: 0.1, voice: 0.4, strings: 0.35, brass: 0.15, reed: 0.12, lead: 0.15, pad: 0.8, drums: 0.05 }
 const LEVEL: Record<string, number> = { piano: 1.25, drums: 1.1, bass: 1.1 }
 
 export interface SampleHit { src: AudioBufferSourceNode; gain: GainNode; end: number }
-export interface SampleOpts { palmMute?: boolean; legato?: boolean; staccato?: boolean; dead?: boolean }
+export interface SampleOpts { ringAcross?: boolean; side?: number; connected?: boolean; palmMute?: boolean; legato?: boolean; staccato?: boolean; dead?: boolean }
 
 interface KitHit { piece: string; gain: number; rate: number }
 const hit = (piece: string, gain: number, rate = 1): KitHit => ({ piece, gain, rate })
@@ -147,39 +156,56 @@ const SNARE = hit('snare', 0.95)
 /** Which recordings play each General MIDI drum, how loud it sits in the kit, and its pitch against the recording. */
 const KIT: Record<number, KitHit> = {
   35: hit('kick', 1.05), 36: hit('kick', 1.05), 37: hit('snare', 0.5, 1.25), 38: SNARE, 40: SNARE,
-  42: hit('hhClosed', 0.42), 44: hit('hhClosed', 0.26, 0.94), 46: hit('hhOpen', 0.4),
-  49: hit('crashL', 0.62), 57: hit('crashR', 0.62), 55: hit('crashR', 0.5, 1.45), 52: hit('china', 0.55),
-  51: hit('ride', 0.45), 59: hit('ride', 0.45), 53: hit('rideBell', 0.5),
-  48: hit('tom1', 0.85), 50: hit('tom1', 0.85), 45: hit('tom2', 0.85), 47: hit('tom2', 0.85), 43: hit('tom3', 0.9), 41: hit('tom4', 0.95)
+  42: hit('hhClosed', 0.34), 44: hit('hhClosed', 0.26, 0.94), 46: hit('hhOpen', 0.29),
+  49: hit('crashL', 0.39), 57: hit('crashR', 0.39), 55: hit('crashR', 0.5, 1.45), 52: hit('china', 0.55),
+  51: hit('ride', 0.34), 59: hit('ride', 0.34), 53: hit('rideBell', 0.5),
+  48: hit('tom1', 0.85, 0.91), 50: hit('tom1', 0.85), 45: hit('tom2', 0.85, 0.91), 47: hit('tom2', 0.85), 43: hit('tom3', 0.9), 41: hit('tom4', 0.95)
 }
 
-/** The open hi-hat still ringing on each part, so a closed one can stop it as the pedal does. */
-const ringing = new WeakMap<AudioNode, { gain: GainNode; end: number }>()
+// Take sequences belong to a part's audio graph. A preview or another render
+// must not consume the next take of a guitar or drum in this performance.
+const sequences = new WeakMap<AudioNode, Map<string, number>>()
+function sequence(dest: AudioNode): Map<string, number> {
+  let seq = sequences.get(dest)
+  if (!seq) { seq = new Map(); sequences.set(dest, seq) }
+  return seq
+}
+
+/** Last hat on each part, damped by the next hit or pedal. */
+const ringing = new WeakMap<AudioNode, { gain: GainNode; end: number; open: boolean }>()
 
 function playKit(ctx: BaseAudioContext, dest: AudioNode, bank: Bank, midi: number, when: number, v: number): SampleHit | null {
   const k = KIT[midi] ?? KIT[drumPiece(midi).midi] ?? SNARE
-  const takes = bank.drums.get(k.piece)
-  if (!takes?.length) return null
-  // takes run from soft to loud: choose by velocity, alternating with the next one so rolls do not repeat a single hit
-  const n = bank.next.get(k.piece) ?? 0
-  bank.next.set(k.piece, n + 1)
-  const want = Math.floor(Math.pow(v, 1.25) * (takes.length - 1)) + (n % 2 && takes.length > 2 ? 1 : 0)
-  const take = takes[Math.max(0, Math.min(takes.length - 1, want))]
+  const all = bank.drums.get(k.piece)
+  if (!all?.length) return null
+  // takes ordered by how hard they were struck (measured, not trusted to file order); velocity picks the layer,
+  // with a seeded dice roll so repeated hits alternate recordings instead of machine-gunning one
+  const takes = bySoftness(all)
+  const seq = sequence(dest)
+  const [r1, s1] = roll(seq.get(k.piece) ?? k.piece.length * 7919)
+  const [r2, s2] = roll(s1)
+  const [r3, s3] = roll(s2)
+  seq.set(k.piece, s3)
+  const lastKey = k.piece + ':last'
+  const idx = pickTake(takes.length, v, r1, r2, seq.get(lastKey) ?? -1)
+  seq.set(lastKey, idx)
+  const take = takes[idx]
   const src = ctx.createBufferSource()
   src.buffer = take.buf
-  const rate = k.rate * (1 + (((n * 7) % 5) - 2) * 0.0025)
+  // a cymbal keeps its pitch; drums and the closed hat drift a few cents, like a stick never landing twice the same
+  const rate = k.rate * (FIXED_PITCH.has(k.piece) ? 1 : 1 + (r3 - 0.5) * 0.006)
   src.playbackRate.value = rate
   const g = ctx.createGain()
-  g.gain.setValueAtTime(take.level * k.gain * Math.pow(v, 1.45), when)
+  g.gain.setValueAtTime(take.level * k.gain * Math.pow(v, 1.45) * (1 + (r2 - 0.5) * 0.07), when)
   src.connect(g).connect(dest)
   const end = when + take.buf.duration / rate
   src.start(when)
   src.stop(end)
   if (k.piece === 'hhClosed' || k.piece === 'hhOpen') {
-    const open = ringing.get(dest)
-    if (open && open.end > when) open.gain.gain.setTargetAtTime(0, when, 0.018)
-    if (k.piece === 'hhOpen') ringing.set(dest, { gain: g, end })
-    else ringing.delete(dest)
+    // the next hat hit, or the pedal, damps the one before: fast for an open hat, gently for a closed one
+    const prev = ringing.get(dest)
+    if (prev && prev.end > when) prev.gain.gain.setTargetAtTime(0, when, prev.open ? 0.018 : 0.045)
+    ringing.set(dest, { gain: g, end, open: k.piece === 'hhOpen' })
   }
   return { src, gain: g, end }
 }
@@ -197,18 +223,29 @@ export function playSample(ctx: BaseAudioContext, dest: AudioNode, sound: string
   if (!bank) return null
   const v = Math.max(1, Math.min(127, vel)) / 127
   if (pack === 'kit') return playKit(ctx, dest, bank, pitch, when, v)
-  return pack === RECORDED[sound] ? playString(ctx, dest, bank, pitch, when, dur, v, opts) : playPlain(ctx, dest, bank, sound, pitch, when, dur, v, opts)
+  return pack === RECORDED[sound] ? playString(ctx, dest, bank, sound, pitch, when, dur, v, opts) : playPlain(ctx, dest, bank, sound, pitch, when, dur, v, opts)
 }
 
 /** A recorded guitar or bass string, on its way into the amp. */
-function playString(ctx: BaseAudioContext, dest: AudioNode, bank: Bank, pitch: number, when: number, dur: number, v: number, o: SampleOpts): SampleHit | null {
+function playString(ctx: BaseAudioContext, dest: AudioNode, bank: Bank, sound: string, pitch: number, when: number, dur: number, v: number, o: SampleOpts): SampleHit | null {
   const short = !!(o.staccato || o.dead) && bank.staccato.length > 0
-  const zone = nearest(short ? bank.staccato : bank.sustain, pitch)
+  const extra = RECORDED[sound] === 'eguitar' ? banks.get('guitarTouch') : undefined
+  const hammer = !short && o.legato && extra?.hammer
+  // A lighter touch changes the attack as well as the level. On doubled
+  // chords the other side uses a different guitar, not a delayed duplicate.
+  const light = (o.side || v < (sound === 'clean' ? 0.85 : 0.65)) && extra?.sustain
+  const zones = short ? bank.staccato : hammer || light || bank.sustain
+  const zone = nearest(zones, pitch)
   if (!zone) return null
   const layers = zone.layers.filter(Boolean)
-  const takes = layers[v < 0.62 ? 0 : layers.length - 1]
-  const take = takes[zone.next++ % takes.length]
-  const rate = Math.pow(2, (pitch - zone.note) / 12)
+  const layer = v < (light ? 0.48 : 0.62) ? 0 : layers.length - 1
+  const takes = layers[layer]
+  const seq = sequence(dest)
+  const key = `${zone.note}:${short}:${layer}`
+  const n = seq.get(key) ?? 0
+  seq.set(key, n + 1)
+  const take = takes[(n + (o.side ?? 0)) % takes.length]
+  const rate = Math.pow(2, (pitch - zone.note + (o.side ? -0.035 : 0)) / 12)
   const src = ctx.createBufferSource()
   src.buffer = take.buf
   src.playbackRate.value = rate
@@ -221,21 +258,26 @@ function playString(ctx: BaseAudioContext, dest: AudioNode, bank: Bank, pitch: n
     head = n
     return n
   }
-  if (o.dead) { through('highpass', 140); through('lowpass', 1500) }
-  else if (o.palmMute) through('lowpass', 2600).frequency.setTargetAtTime(420, when + 0.004, 0.05) // the palm damps the upper harmonics first
+  if (o.dead) { through('highpass', 105); through('lowpass', 2400).frequency.setTargetAtTime(520, when + 0.007, 0.016) }
+  else if (o.palmMute) {
+    // Let the pick through first, then damp the upper partials towards the fundamental.
+    const lp = through('lowpass', 5200)
+    lp.Q.value = -3
+    lp.frequency.setTargetAtTime(Math.max(280, 880 * 2 ** ((pitch - 69) / 12)), when + 0.009, 0.022)
+  }
   else if (v < 0.75) through('lowpass', 2200 + v * 7000) // a softer stroke is a darker one
   const g = ctx.createGain()
   head.connect(g).connect(dest)
 
-  const peak = take.level * Math.pow(v, 1.1) * (o.legato ? 0.8 : o.palmMute ? 1.25 : 1)
+  const peak = take.level * Math.pow(v, 1.1) * (o.dead ? 0.62 : o.legato ? 0.92 : o.palmMute ? 1.35 : 1)
   // hammer-ons and slides arrive without a new pick stroke
-  const skip = o.legato ? Math.min(0.045, take.buf.duration / 4) : 0
-  if (skip) { g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(peak, when + 0.012) } else g.gain.setValueAtTime(peak, when)
+  const skip = o.legato && !hammer ? Math.min(0.067, take.buf.duration / 4) : 0
+  if (skip) { g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(peak, when + 0.006) } else g.gain.setValueAtTime(peak, when)
   const natural = (take.buf.duration - skip) / rate
   const length = Math.min(natural, Math.max(0.013, o.dead ? Math.min(dur, 0.05) : o.staccato && !short ? dur * 0.5 : dur))
   const end = when + length
-  const rel = o.dead || o.palmMute ? 0.05 : 0.11
-  if (o.palmMute) g.gain.setTargetAtTime(0, when + 0.02, 0.13)
+  const rel = o.dead || o.palmMute ? 0.028 : o.ringAcross ? Math.min(0.36, dur * 1.2) : o.connected ? 0.042 : 0.095
+  if (o.dead || o.palmMute) g.gain.setTargetAtTime(0, when + 0.011, o.dead ? 0.019 : 0.058)
   else if (length < natural) g.gain.setValueAtTime(peak, end)
   if (length < natural) g.gain.setTargetAtTime(0, end, rel / 4)
   src.start(when, skip)

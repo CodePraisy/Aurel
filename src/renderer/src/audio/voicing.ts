@@ -20,6 +20,7 @@ const CYMBALS = new Set([42, 46, 51])
  */
 export function voiceNotes(part: Part, notes: PlayNote[]): NoteOpts[] {
   const family = INSTRUMENTS[part.kind].family
+  const electric = part.kind === 'clean-guitar' || part.kind === 'distorted-guitar'
   const strings = family === 'guitar' || family === 'bass'
   const drums = part.kind === 'drums'
   const out: NoteOpts[] = notes.map((n) => ({ tech: n.tech, bend: n.bend, bendType: n.bendType, staccato: n.staccato, accent: n.accent, dead: n.dead }))
@@ -49,7 +50,19 @@ export function voiceNotes(part: Part, notes: PlayNote[]): NoteOpts[] {
       if (!strings && !drums) return
       // a chord is strummed across the strings, low to high on a down stroke
       const place = n.strum === 'up' ? g.notes.length - 1 - rank : rank
-      o.lag = (strings ? place * (n.strum ? 0.011 : 0.006) : 0) + 0.002 + 0.002 * vary(n.tick, drums ? 0 : n.pitch, 1)
+      if (strings) {
+        o.rhythm = g.notes.length > 1
+        o.connected = !!next && next.start === n.tick + n.dur
+        // When the hand moves across strings, the previous string can still
+        // resonate under the next attack. Keep rests and muted strokes dry.
+        if (o.connected && n.string && !n.staccato && !n.dead && !n.tech?.some((t) => ['palmMute', 'slide', 'hammer'].includes(t))) {
+          o.ringAcross = next.notes.every((j) => notes[j].string && notes[j].string !== n.string && !notes[j].dead && !notes[j].tech?.includes('palmMute'))
+        }
+      }
+      // The pick crosses an electric chord in one quick movement. Keep the
+      // attack together, especially on muted sixteenths and power chords.
+      const gap = electric ? (n.strum ? 0.004 : 0.0022) : n.strum ? 0.011 : 0.006
+      o.lag = (strings ? place * gap : 0) + 0.002 + 0.002 * vary(n.tick, drums || electric ? 0 : n.pitch, 1)
       o.swell = 1 + 0.06 * vary(n.tick, n.pitch, 2)
       // a drummer leans on the beat
       if (drums && CYMBALS.has(n.pitch)) o.swell *= n.tick % PPQ === 0 ? 1 : n.tick % (PPQ / 2) === 0 ? 0.9 : 0.8

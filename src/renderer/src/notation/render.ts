@@ -5,7 +5,8 @@ import {
 } from 'vexflow'
 import type { NoteEvent, Part, Score, ViewMode } from '@shared/types'
 import { PPQ } from '@shared/types'
-import { durInfo, tripletBase, INSTRUMENTS, isFretted, spell, keyAccidentals, letterIndex, drumPiece, KEY_NAMES, WHOLE, measureTicks, midiName } from '@/music/theory'
+import { durInfo, tripletBase, INSTRUMENTS, isFretted, spell, keyAccidentals, letterIndex, drumPiece, KEY_NAMES, WHOLE, midiName } from '@/music/theory'
+import { barMap, sameSig, sigLabel, type BarMap } from '@/music/bars'
 import { assignTab, tuningOf, type TabPos } from '@/music/tab'
 import { drawTabRow, stepWidth, tabLanes, RHYTHM_H, STRING_GAP, type TabItem, type TabLanes } from './tab'
 
@@ -77,8 +78,8 @@ function clefName(p: Part): string {
 }
 
 /** Every moment something starts in a bar, with the room it needs before the next one. */
-function measureSteps(score: Score, parts: Part[], mi: number, mode: ViewMode): { tick: number; left: number; gap: number }[] {
-  const mt = measureTicks(score.timeSig)
+function measureSteps(score: Score, bars: BarMap, parts: Part[], mi: number, mode: ViewMode): { tick: number; left: number; gap: number }[] {
+  const mt = bars.ticksAt(mi)
   const left = new Map<number, number>()
   const acc = keyAccidentals(score.keyFifths)
   for (const p of parts) {
@@ -100,8 +101,8 @@ function measureSteps(score: Score, parts: Part[], mi: number, mode: ViewMode): 
 }
 
 const BAR_PAD = 20 // from the bar line to the first note
-function measureMinWidth(score: Score, parts: Part[], mi: number, mode: ViewMode): number {
-  return Math.max(84, BAR_PAD + measureSteps(score, parts, mi, mode).reduce((w, x) => w + x.left + x.gap, 0))
+function measureMinWidth(score: Score, bars: BarMap, parts: Part[], mi: number, mode: ViewMode): number {
+  return Math.max(84, BAR_PAD + measureSteps(score, bars, parts, mi, mode).reduce((w, x) => w + x.left + x.gap, 0))
 }
 
 function staffOverflow(part: Part, measures: number[], key: number): { above: number; below: number } {
@@ -134,8 +135,11 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
   const multi = parts.length > 1
   const marginL = multi ? 100 : 18
   const marginR = 14
+  const bars = barMap(score)
+  // the time signature is written at the start and wherever it changes
+  const showsTime = (mi: number) => mi === 0 || !sameSig(bars.sigAt(mi), bars.sigAt(mi - 1))
   const keyW = Math.abs(score.keyFifths) * 10
-  const headerW = (first: boolean, hasTime: boolean) => (first ? 38 + (o.mode === 'tab' && parts.every((p) => isFretted(p.kind)) ? 0 : keyW) + (hasTime ? 28 : 0) + 8 : 0)
+  const headerW = (first: boolean, hasTime: boolean) => (first ? 38 + (o.mode === 'tab' && parts.every((p) => isFretted(p.kind)) ? 0 : keyW) + (hasTime ? 28 : 0) + 8 : hasTime ? 34 : 0)
   const tabs = new Map<string, Map<string, (TabPos | null)[]>>()
   for (const p of parts) if (isFretted(p.kind)) tabs.set(p.id, assignTab(p))
 
@@ -144,9 +148,9 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
   let line: number[] = []
   let used = 0
   for (let mi = 0; mi < count; mi++) {
-    const w = (measureMinWidth(score, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(line.length === 0, mi === 0)
+    const w = (measureMinWidth(score, bars, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(line.length === 0, showsTime(mi))
     if (line.length && used + w > W - marginL - marginR) { systemsIdx.push(line); line = []; used = 0 }
-    used += line.length === 0 ? (measureMinWidth(score, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(true, mi === 0) : w
+    used += line.length === 0 ? (measureMinWidth(score, bars, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(true, showsTime(mi)) : w
     line.push(mi)
   }
   if (line.length) systemsIdx.push(line)
@@ -226,7 +230,7 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
     if (o.split && si > 0) ctx = chunk(sy, (systemMetrics[si + 1]?.top ?? totalH) - sy)
     const firstSystem = si === 0
     // widths: stretch to fill (last system only if it's at least 60% full)
-    const mins = mis.map((mi, k) => (measureMinWidth(score, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(k === 0, mi === 0))
+    const mins = mis.map((mi, k) => (measureMinWidth(score, bars, parts, mi, o.mode) * (o.spacing ?? 1)) + headerW(k === 0, showsTime(mi)))
     const avail = W - marginL - marginR
     const total = mins.reduce((a, b) => a + b, 0)
     const last = si === systemsIdx.length - 1
@@ -268,6 +272,7 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
     let firstX = 0
     mis.forEach((mi, k) => {
       const w = widths[k]
+      const sig = bars.sigAt(mi)
       const staves: (Stave | TabStave)[] = []
       rowYs.forEach((r) => {
         const isTab = r.k === 'tab'
@@ -278,9 +283,9 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
           if (!isTab) {
             st.addClef(clefName(r.p), 'default', r.p.clef === 'treble8' || (r.p.kind === 'bass' && r.p.clef === 'bass') ? '8vb' : undefined)
             if (r.p.kind !== 'drums') st.addKeySignature(KEY_NAMES[score.keyFifths + 7])
-            if (mi === 0) st.addTimeSignature(`${score.timeSig.num}/${score.timeSig.den}`)
           }
         }
+        if (!isTab && showsTime(mi)) st.addTimeSignature(sigLabel(sig))
         if (mi === count - 1) st.setEndBarType(3)
         staves.push(st)
       })
@@ -311,11 +316,11 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
         if (name) { ctx.setFont('Inter Variable, sans-serif', 13, 'bold'); ctx.fillText(name, lx, ly); lx += ctx.measureText(name).width + 14 }
         if (bpm) { ctx.setFont('Inter Variable, sans-serif', 11, 'normal'); ctx.fillText(`♩ = ${bpm}`, lx, ly) }
         // the tab view shows the meter too
-        if (mi === 0 && top.k === 'tab' && o.mode === 'tab') rowYs.forEach((r, ri) => {
+        if (showsTime(mi) && top.k === 'tab' && o.mode === 'tab') rowYs.forEach((r, ri) => {
           if (r.k !== 'tab') return
-          const tx = x + 32, mid = r.y + r.h / 2
+          const tx = x + (k ? 8 : 32), mid = r.y + r.h / 2
           ctx.setFont('Inter Variable, sans-serif', Math.min(24, r.h * 0.42), '800')
-          ;[score.timeSig.num, score.timeSig.den].forEach((n, i) => ctx.fillText(String(n), tx + 8 - ctx.measureText(String(n)).width / 2, mid + (i ? Math.min(20, r.h * 0.4) : -2)))
+          ;[sig.num, sig.den].forEach((n, i) => ctx.fillText(String(n), tx + 8 - ctx.measureText(String(n)).width / 2, mid + (i ? Math.min(20, r.h * 0.4) : -2)))
         })
         ctx.restore()
       }
@@ -427,12 +432,12 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
             if (!isTab) drawLater.push(() => tuplet.setContext(ctx).draw())
           } catch (err) { console.warn('tuplet', err) }
         }
-        const voice = new Voice({ num_beats: score.timeSig.num, beat_value: score.timeSig.den }).setMode(Voice.Mode.SOFT)
+        const voice = new Voice({ num_beats: sig.num, beat_value: sig.den }).setMode(Voice.Mode.SOFT)
         voice.addTickables(notes)
         voice.setStave(staves[ri])
         voices.push(voice)
         if (!isTab && beamable.length > 1) {
-          const groups = score.timeSig.den === 8 && score.timeSig.num % 3 === 0 ? [new Fraction(3, 8)] : score.timeSig.den === 8 ? [new Fraction(2, 8)] : [new Fraction(1, 4)]
+          const groups = sig.den === 8 && sig.num % 3 === 0 ? [new Fraction(3, 8)] : sig.den === 8 ? [new Fraction(2, 8)] : [new Fraction(1, 4)]
           const stavenotes = notes.filter((n): n is StaveNote => n instanceof StaveNote)
           const beams = Beam.generateBeams(stavenotes, { groups, ...(part.kind === 'drums' ? { stem_direction: 1, maintain_stem_directions: false } : {}) })
           drawLater.unshift(() => beams.forEach((b) => {
@@ -451,14 +456,14 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
           }
         }
       })
-      const startX = Math.max(...staves.map((s) => s.getNoteStartX())) + (mi === 0 && o.mode === 'tab' && rowYs[0]?.k === 'tab' ? 30 : 0)
+      const startX = Math.max(...staves.map((s) => s.getNoteStartX())) + (showsTime(mi) && o.mode === 'tab' && rowYs[0]?.k === 'tab' ? 30 : 0)
       staves.forEach((s) => s.setNoteStartX(startX))
       const fmt = new Formatter()
       voices.forEach((v) => fmt.joinVoices([v]))
       const noteW = x + w - startX - 14
       try { fmt.format(voices, Math.max(20, noteW)) } catch { /* degenerate measure */ }
       // place every note by its length in the music, the same in all parts
-      const steps = measureSteps(score, parts, mi, o.mode)
+      const steps = measureSteps(score, bars, parts, mi, o.mode)
       const fixed = steps.reduce((a, t) => a + t.left, 0), flexible = steps.reduce((a, t) => a + t.gap, 0)
       const room = x + w - startX - 12 // VexFlow starts notes 12 px after the bar line
       const scale = Math.max(0.35, (room - fixed) / flexible)
@@ -513,7 +518,7 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
     })
 
     starts.sort((a, b) => a - b)
-    const beat = score.timeSig.den === 8 ? (score.timeSig.num % 3 === 0 ? PPQ * 1.5 : PPQ) : PPQ
+    const beat = (mi: number) => { const { num, den } = bars.sigAt(mi); return den === 8 && num % 3 === 0 ? PPQ * 1.5 : PPQ }
     sys.rows.forEach((row, ri) => {
       const items = tabItems.get(row)
       if (!items) return
@@ -531,26 +536,26 @@ export function renderScore(el: HTMLElement, score: Score, o: RenderOptions): Sc
 }
 
 /** Playback waypoints span the whole system so the playhead glides across barlines. */
-export function playbackWaypoints(sys: SystemLayout, mt: number): [number, number][] {
+export function playbackWaypoints(sys: SystemLayout, bars: BarMap): [number, number][] {
   const points = new Map<number, number>()
   for (const row of sys.rows) {
     for (const event of row.events) {
-      const tick = event.measure * mt + event.start
+      const tick = bars.startOf(event.measure) + event.start
       // notes first: where a note and a rest share a beat, the note's position wins
       if (!event.rest && !points.has(tick)) points.set(tick, event.x + 5)
     }
   }
   // rests too, so the cursor keeps time across them instead of gliding to the next note
   for (const row of sys.rows) for (const event of row.events) {
-    const tick = event.measure * mt + event.start
+    const tick = bars.startOf(event.measure) + event.start
     if (event.rest && !points.has(tick)) points.set(tick, event.x + 5)
   }
   for (const measure of sys.measures) {
-    const tick = measure.index * mt
+    const tick = bars.startOf(measure.index)
     if (!points.has(tick)) points.set(tick, measure.noteX + 5)
   }
   const last = sys.measures.at(-1)!
-  points.set((last.index + 1) * mt, last.endX)
+  points.set(bars.startOf(last.index + 1), last.endX)
   return [...points].sort((a, b) => a[0] - b[0])
 }
 

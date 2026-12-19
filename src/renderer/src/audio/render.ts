@@ -1,8 +1,7 @@
 import type { ExportAudioSettings, Part, Project } from '@shared/types'
 import { orderChain, type VstRenderSpec } from '@shared/sounds'
 import { flattenPart, tempoMap, measureCount, type TempoMap } from '@/music/score'
-import { measureTicks } from '@/music/theory'
-import { encodeWav, peakNormalize } from '@/music/wav'
+import { encodeWav, guardPeaks, peakNormalize } from '@/music/wav'
 import { playNote, partInsert } from './synth'
 import { voiceNotes } from './voicing'
 import { soundFor, fxFor, pluginSlots, routeFor, type Route } from './player'
@@ -46,7 +45,7 @@ async function renderPluginPart(project: Project, part: Part, route: Route, tm: 
   const sr = o.settings.sampleRate
   const startSec = tm.tickToSec(t0)
   const spec: VstRenderSpec = {
-    slots: pluginSlots(part, route), sampleRate: sr, frames: length, tempo: tm.bpmAt(t0), timeSig: project.score.timeSig, notes: []
+    slots: pluginSlots(part, route), sampleRate: sr, frames: length, tempo: tm.bpmAt(t0), timeSig: tm.bars.sigAt(tm.bars.barAt(t0)), notes: []
   }
   if (route === 'vsti') {
     for (const n of flattenPart(part, tm)) {
@@ -64,8 +63,9 @@ async function renderPluginPart(project: Project, part: Part, route: Route, tm: 
   } else {
     // built-in instrument into VST3 effects: render it dry first, then hand it to the plug-ins
     const dry = new OfflineAudioContext(2, length, sr)
-    await schedulePart(dry, project, part, tm, t0, t1, { ...o, useAudioStems: false }, dry.destination)
-    const buffer = await dry.startRendering()
+    const queue: ScheduledNote[] = []
+    await schedulePart(dry, project, part, tm, t0, t1, { ...o, useAudioStems: false }, dry.destination, queue)
+    const buffer = await renderQueue(dry, queue)
     const l = buffer.getChannelData(0), r = buffer.getChannelData(1)
     const pcm = new Float32Array(length * 2)
     for (let i = 0; i < length; i++) { pcm[2 * i] = l[i]; pcm[2 * i + 1] = r[i] }
@@ -75,7 +75,34 @@ async function renderPluginPart(project: Project, part: Part, route: Route, tm: 
   return pluginBuffer(out, sr)
 }
 
-async function schedulePart(ctx: OfflineAudioContext, project: Project, part: Part, tm: TempoMap, t0: number, t1: number, options: RenderOpts, out: AudioNode) {
+interface ScheduledNote { when: number; play: () => void }
+
+/**
+ * Connecting thousands of future strings and filters up front makes Chromium
+ * traverse the entire song for every audio block. Schedule a few seconds ahead
+ * on the same context so amp state, sustained notes and reverb carry across.
+ */
+async function renderQueue(ctx: OfflineAudioContext, queue: ScheduledNote[]): Promise<AudioBuffer> {
+  queue.sort((a, b) => a.when - b.when)
+  let i = 0
+  const schedule = (until: number) => {
+    while (i < queue.length && queue[i].when < until) queue[i++].play()
+  }
+  const window = 3
+  schedule(window)
+  const pauses: Promise<void>[] = []
+  for (let at = window; at <= (queue.at(-1)?.when ?? 0); at += window) {
+    // Pause just before the next group, allowing for render quantum rounding.
+    pauses.push(ctx.suspend(at - 0.05).then(() => {
+      schedule(at + window)
+      return ctx.resume()
+    }))
+  }
+  const [buffer] = await Promise.all([ctx.startRendering(), ...pauses])
+  return buffer
+}
+
+async function schedulePart(ctx: OfflineAudioContext, project: Project, part: Part, tm: TempoMap, t0: number, t1: number, options: RenderOpts, out: AudioNode, queue: ScheduledNote[]) {
   const startSec = tm.tickToSec(t0)
   if ((options.useAudioStems || part.kind === "singer") && part.playback === 'audio' && part.stem && project.audio) {
     const relative = options.transpose ? await api.media.pitchShift(project.id, part.stem, options.transpose) : part.stem
@@ -100,7 +127,9 @@ async function schedulePart(ctx: OfflineAudioContext, project: Project, part: Pa
     if (n.tick < t0 || n.tick >= t1) return
     const end = Math.min(n.tick + n.dur, t1)
     const pitch = part.kind === 'drums' ? n.pitch : Math.max(0, Math.min(127, n.pitch + (options.transpose ?? 0)))
-    playNote(ctx, input, sound, pitch, tm.tickToSec(n.tick) - startSec, tm.tickToSec(end) - tm.tickToSec(n.tick), n.velocity, voiced[i])
+    const when = tm.tickToSec(n.tick) - startSec
+    const dur = tm.tickToSec(end) - tm.tickToSec(n.tick)
+    queue.push({ when, play: () => playNote(ctx, input, sound, pitch, when, dur, n.velocity, voiced[i]) })
   })
 }
 
@@ -111,15 +140,15 @@ async function schedulePart(ctx: OfflineAudioContext, project: Project, part: Pa
  */
 export async function renderWav(project: Project, o: RenderOpts): Promise<Uint8Array> {
   const s = project.score
-  const mt = measureTicks(s.timeSig)
   const tm = tempoMap(s, 1)
-  const t0 = o.from * mt
-  const t1 = (o.to + 1) * mt
+  const t0 = tm.bars.startOf(o.from)
+  const t1 = tm.bars.startOf(o.to + 1)
   const sr = o.settings.sampleRate
   const startSec = tm.tickToSec(t0)
   const lengthSec = s.parts.length ? tm.tickToSec(t1) - startSec + o.settings.tail : (project.audio?.duration ?? 1)
   await Promise.all(s.parts.filter((p) => o.partIds.includes(p.id)).map((p) => loadPack(soundFor(p))))
   const ctx = new OfflineAudioContext(2, Math.ceil(lengthSec * sr), sr)
+  const queue: ScheduledNote[] = []
   const master = ctx.createGain()
   master.connect(ctx.destination)
   for (const part of s.parts) {
@@ -137,7 +166,7 @@ export async function renderWav(project: Project, o: RenderOpts): Promise<Uint8A
       src.buffer = await renderPluginPart(project, part, route, tm, t0, t1, o, ctx.length)
       src.connect(buildChain(ctx, builtins, gain))
       src.start()
-    } else await schedulePart(ctx, project, part, tm, t0, t1, o, buildChain(ctx, builtins, gain))
+    } else await schedulePart(ctx, project, part, tm, t0, t1, o, buildChain(ctx, builtins, gain), queue)
   }
   if (!s.parts.length && project.audio) {
     const buf = await loadAudio(api.project.url(project.id, project.audio.original), sr)
@@ -146,7 +175,7 @@ export async function renderWav(project: Project, o: RenderOpts): Promise<Uint8A
     src.connect(master)
     src.start(0)
   }
-  const out = await ctx.startRendering()
+  const out = await renderQueue(ctx, queue)
   let chans = [out.getChannelData(0), out.getChannelData(1)]
   if (o.settings.channels === 1) {
     const m = new Float32Array(out.length)
@@ -154,6 +183,7 @@ export async function renderWav(project: Project, o: RenderOpts): Promise<Uint8A
     chans = [m]
   }
   if (o.settings.normalize) peakNormalize(chans)
+  else if (o.partIds.length > 1) guardPeaks(chans, sr)
   return encodeWav(chans, sr, o.settings.bitDepth)
 }
 

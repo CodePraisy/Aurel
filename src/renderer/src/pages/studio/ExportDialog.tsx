@@ -1,16 +1,19 @@
 import { useState } from 'react'
-import { Loader2, FolderDown, FileDown } from 'lucide-react'
+import { Loader2, FolderDown, FileDown, PictureInPicture2, Pin, PinOff } from 'lucide-react'
+import type { ExportWindowParams } from '@shared/api'
 import type { ExportAudioSettings, Project } from '@shared/types'
 import { api } from '@/lib/api'
 import { useApp } from '@/store/app'
 import { useProject } from '@/store/project'
 import { Select } from '@/components/menu'
+import SendToDaw from './SendToDaw'
 import { Modal, cx, Toggle } from '@/components/ui'
 import { renderWav } from '@/audio/render'
 import { scoreToMidi } from '@/music/midi'
 import { scoreToMusicXml } from '@/music/musicxml'
 import { partToAsciiTab } from '@/music/asciitab'
 import { measureCount } from '@/music/score'
+import { describeMeter } from '@/music/bars'
 import { isFretted, INSTRUMENTS } from '@/music/theory'
 
 type Format = 'wav' | 'mp3' | 'flac' | 'mid' | 'musicxml' | 'pdf' | 'txt'
@@ -20,14 +23,17 @@ const FORMATS: { k: Format; label: string; audio?: boolean }[] = [
 ]
 const safe = (s: string) => s.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'Untitled'
 
-export default function ExportDialog({ project, open, onClose }: { project: Project; open: boolean; onClose: () => void }) {
+/** `detached`: the panel fills its own window, and stays open after an export. */
+export default function ExportDialog({ project, open, onClose, detached }: { project: Project; open: boolean; onClose: () => void; detached?: ExportWindowParams }) {
   const settings = useApp((s) => s.settings)!
   const toast = useApp((s) => s.toast)
   const st = useProject()
   const count = measureCount(project.score)
-  const [tab, setTab] = useState<'file' | 'daw'>('file')
-  const [scope, setScope] = useState<'all' | 'range' | 'measure' | 'custom'>(st.range ? 'range' : 'all')
-  const [custom, setCustom] = useState({ from: 1, to: count })
+  const [tab, setTab] = useState<'file' | 'daw'>(detached?.tab ?? 'file')
+  const [scope, setScope] = useState<'all' | 'range' | 'measure' | 'custom'>(detached?.range ? 'custom' : st.range ? 'range' : 'all')
+  const [custom, setCustom] = useState(detached?.range ? { from: detached.range.from + 1, to: detached.range.to + 1 } : { from: 1, to: count })
+  const [pinned, setPinned] = useState(true)
+  const finish = () => { if (!detached) onClose() }
   const [who, setWho] = useState<'mix' | 'one' | 'each'>('mix')
   const [partId, setPartId] = useState(st.cursor?.partId ?? project.score.parts[0]?.id ?? '')
   const [pdfScale, setPdfScale] = useState(0.85)
@@ -92,7 +98,7 @@ export default function ExportDialog({ project, open, onClose }: { project: Proj
         }
         toast(`Exported ${us.length} files`, 'ok', { label: 'Open folder', run: () => api.exporter.openPath(dir) })
       }
-      onClose()
+      finish()
     } catch (e) { toast(`Export failed: ${(e as Error).message}`, 'error') } finally { setBusy(null) }
   }
 
@@ -118,7 +124,7 @@ export default function ExportDialog({ project, open, onClose }: { project: Proj
       const readme = [
         `${s.title}${s.composer ? ` — ${s.composer}` : ''}`, '',
         `Tempo: ${s.tempo} BPM${s.tempoChanges?.length ? ' (with tempo changes — see MIDI)' : ''}`,
-        `Time signature: ${s.timeSig.num}/${s.timeSig.den}`,
+        `Time signature: ${describeMeter(s)}`,
         `Measures: ${r.from + 1}–${r.to + 1}`,
         `Audio: ${audio.sampleRate} Hz, ${audio.bitDepth === 32 ? '32-bit float' : `${audio.bitDepth}-bit`}, ${audio.channels === 2 ? 'stereo' : 'mono'}`, '',
         'FL Studio: set the project tempo above, then drag every file from Stems/ into the Playlist at bar 1.',
@@ -128,8 +134,16 @@ export default function ExportDialog({ project, open, onClose }: { project: Proj
       ].join('\n')
       await api.exporter.writeFile(`${dir}/README.txt`, readme)
       toast('DAW package ready', 'ok', { label: 'Open folder', run: () => api.exporter.openPath(dir) })
-      onClose()
+      finish()
     } catch (e) { toast(`Export failed: ${(e as Error).message}`, 'error') } finally { setBusy(null) }
+  }
+
+  const detach = async () => {
+    try {
+      await useProject.getState().save() // the window reads the song from disk
+      await api.exporter.openWindow({ projectId: project.id, tab, ...(scope === 'all' ? {} : { range: range() }) })
+      onClose()
+    } catch (e) { toast(`Could not open the window: ${(e as Error).message}`, 'error') }
   }
 
   const seg = <T extends string | number>(v: T, set: (x: T) => void, opts: [T, string][]) => (
@@ -137,21 +151,24 @@ export default function ExportDialog({ project, open, onClose }: { project: Proj
   )
 
   return (
-    <Modal open={open} onClose={() => !busy && onClose()} title="Export" width={640}
+    <Modal open={open} onClose={() => !busy && onClose()} title={detached ? `Export · ${project.score.title}` : 'Export'} width={640} page={!!detached}
+      actions={detached
+        ? <button className="icon-btn" aria-pressed={pinned} aria-label="Keep on top" title={pinned ? 'Stays above other windows. Click to turn off.' : 'Keep above other windows'} onClick={() => { setPinned(!pinned); void api.exporter.pinWindow(!pinned) }}>{pinned ? <Pin size={15} className="text-accent" /> : <PinOff size={15} />}</button>
+        : <button className="icon-btn" disabled={!!busy} aria-label="Open in its own window" title="Open in its own window, to place next to FL Studio" onClick={() => void detach()}><PictureInPicture2 size={15} /></button>}
       footer={busy ? <div className="flex items-center gap-2 text-muted mr-auto"><Loader2 size={15} className="animate-spin" /> {busy}</div> : (
         <>
-          <button className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button className="btn-ghost" onClick={onClose}>{detached ? 'Close' : 'Cancel'}</button>
           {tab === 'file' ? <button className="btn-primary" disabled={!parts.length && fmt !== 'wav'} onClick={exportFiles}><FileDown size={15} /> Export</button>
-            : <button className="btn-primary" disabled={!parts.length} onClick={exportDaw}><FolderDown size={15} /> Choose folder & export</button>}
+            : <button className="btn-primary" disabled={!parts.length} onClick={exportDaw}><FolderDown size={15} /> Export everything to a folder…</button>}
         </>
       )}>
       <div className="seg mb-4">
         <button className={cx(tab === 'file' && 'on')} onClick={() => setTab('file')}>File</button>
-        <button className={cx(tab === 'daw' && 'on')} onClick={() => setTab('daw')}>Export to DAW (FL Studio)</button>
+        <button className={cx(tab === 'daw' && 'on')} onClick={() => setTab('daw')}>FL Studio & other DAWs</button>
       </div>
       <div className="space-y-3.5">
         <div className="flex items-center gap-4"><span className="label w-24">Range</span>
-          {seg(scope, setScope, [['all', 'Whole song'], ...(st.range ? [['range', `Bars ${st.range.from + 1}–${st.range.to + 1}`] as ['range', string]] : []), ['measure', `Bar ${(st.cursor?.measure ?? 0) + 1}`], ['custom', 'Custom']])}
+          {seg(scope, setScope, [['all', 'Whole song'], ...(st.range ? [['range', `Bars ${st.range.from + 1}–${st.range.to + 1}`] as ['range', string]] : []), ...(detached ? [] : [['measure', `Bar ${(st.cursor?.measure ?? 0) + 1}`] as ['measure', string]]), ['custom', 'Custom']])}
         </div>
         {scope === 'custom' && (
           <div className="flex items-center gap-2 pl-28">
@@ -190,9 +207,10 @@ export default function ExportDialog({ project, open, onClose }: { project: Proj
           }}>Preview PDF</button>
           <p className="text-[12px] text-muted">Preview opens in your PDF viewer. Smaller scores and tighter bars fit more music on each page. For separate instrument exports, the preview shows the first instrument.</p>
         </div>}
+        {tab === 'daw' && <SendToDaw project={project} range={range()} audio={audio} useStems={useStems} busy={!!busy} setBusy={setBusy} />}
         {tab === 'daw' && (
           <div className="rounded-lg bg-fg/[0.03] border border-line p-3 text-[12.5px] text-muted leading-relaxed">
-            Creates a folder with the full-mix WAV, one WAV stem and one MIDI file per instrument, a multitrack MIDI, MusicXML and a README with the tempo. Every stem has the same start and length so they align at bar 1.
+            <b className="text-fg">Export everything to a folder</b> creates a folder with the full-mix WAV, one WAV stem and one MIDI file per instrument, a multitrack MIDI, MusicXML and a README with the tempo. Every stem has the same start and length so they align at bar 1.
             <div className="mt-2"><Toggle on={withPdf} onChange={setWithPdf} label="Include PDF sheet music" /></div>
           </div>
         )}

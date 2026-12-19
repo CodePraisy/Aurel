@@ -89,6 +89,9 @@ export interface Part {
 }
 
 export interface TempoChange { measure: number; bpm: number }
+export interface TimeSig { num: number; den: number }
+/** A new time signature from a bar on. `fill`: a short bar Aurel added so the next section keeps its bar lines. */
+export interface TimeSigChange extends TimeSig { measure: number; fill?: boolean }
 /** A named place in the song (Intro, Chorus …) starting at a bar. */
 export interface Section { measure: number; name: string }
 
@@ -98,7 +101,8 @@ export interface Score {
   tempo: number // bpm (quarter note)
   tempoChanges?: TempoChange[]
   sections?: Section[]
-  timeSig: { num: number; den: number }
+  timeSig: TimeSig // at the first bar
+  timeSigChanges?: TimeSigChange[]
   keyFifths: number // -7..7
   parts: Part[]
   /** chord symbols over the top staff (detected from the recording, or typed in) */

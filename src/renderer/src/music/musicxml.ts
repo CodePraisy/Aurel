@@ -1,6 +1,7 @@
 import type { NoteEvent, Part, Score } from '@shared/types'
 import { PPQ } from '@shared/types'
-import { durInfo, tripletBase, INSTRUMENTS, isFretted, measureTicks, spell, drumPiece, WHOLE } from './theory'
+import { durInfo, tripletBase, INSTRUMENTS, isFretted, spell, drumPiece, WHOLE } from './theory'
+import { barMap, sameSig } from './bars'
 import { measureCount } from './score'
 import { assignTab } from './tab'
 import type { RangeOpts } from './midi'
@@ -29,7 +30,7 @@ function clefXml(p: Part): string {
 }
 
 export function scoreToMusicXml(score: Score, o: RangeOpts = {}): string {
-  const mt = measureTicks(score.timeSig)
+  const bars = barMap(score)
   const from = o.from ?? 0
   const to = o.to ?? measureCount(score) - 1
   const parts = score.parts.filter((p) => !o.partIds || o.partIds.includes(p.id))
@@ -69,9 +70,14 @@ export function scoreToMusicXml(score: Score, o: RangeOpts = {}): string {
     const tab = isFretted(p.kind) ? assignTab(p) : null
     lines.push(`<part id="${pid(i)}">`)
     let pendingStops: string[] = []
+    const played = p.measures.slice(from, to + 1).flatMap((m) => m.events)
+    let at = 0
     for (let mi = from; mi <= to; mi++) {
       const m = p.measures[mi]
       lines.push(`<measure number="${mi - from + 1}">`)
+      const sig = bars.sigAt(mi)
+      const time = `<time><beats>${sig.num}</beats><beat-type>${sig.den}</beat-type></time>`
+      if (mi > from && !sameSig(sig, bars.sigAt(mi - 1))) lines.push(`<attributes>${time}</attributes>`)
       if (mi === from) {
         let staffDetails = ''
         if (p.tuning && isFretted(p.kind)) {
@@ -79,13 +85,13 @@ export function scoreToMusicXml(score: Score, o: RangeOpts = {}): string {
             .map((t, si) => { const s = spell(t, 0); return `<staff-tuning line="${p.tuning!.length - si}"><tuning-step>${s.step}</tuning-step>${s.alter ? `<tuning-alter>${s.alter}</tuning-alter>` : ''}<tuning-octave>${s.octave}</tuning-octave></staff-tuning>` })
             .join('')}${p.capo ? `<capo>${p.capo}</capo>` : ''}</staff-details>`
         }
-        lines.push(`<attributes><divisions>${PPQ}</divisions><key><fifths>${p.kind === 'drums' ? 0 : score.keyFifths}</fifths></key><time><beats>${score.timeSig.num}</beats><beat-type>${score.timeSig.den}</beat-type></time>${clefXml(p)}${staffDetails}</attributes>`)
+        lines.push(`<attributes><divisions>${PPQ}</divisions><key><fifths>${p.kind === 'drums' ? 0 : score.keyFifths}</fifths></key>${time}${clefXml(p)}${staffDetails}</attributes>`)
       }
       const section = i === 0 ? score.sections?.find((s) => s.measure === mi) : undefined
       if (section) lines.push(`<direction placement="above"><direction-type><rehearsal>${esc(section.name)}</rehearsal></direction-type></direction>`)
       const bpm = mi === from ? (score.tempoChanges ?? []).filter((c) => c.measure <= mi).pop()?.bpm ?? score.tempo : score.tempoChanges?.find((c) => c.measure === mi)?.bpm
       if (bpm && i === 0) lines.push(`<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>`)
-      const wholeRest = m.events.length === 1 && !!m.events[0].rest && m.events[0].dur === mt
+      const wholeRest = m.events.length === 1 && !!m.events[0].rest && m.events[0].dur === bars.ticksAt(mi)
       const chords = i === 0 ? (score.chords ?? []).filter((c) => c.measure === mi) : []
       for (const e of m.events) {
         for (const c of chords) if (c.tick >= e.start && c.tick < e.start + e.dur) lines.push(harmonyXml(c.name, c.tick - e.start))
@@ -93,9 +99,11 @@ export function scoreToMusicXml(score: Score, o: RangeOpts = {}): string {
         if (e.text) lines.push(`<direction placement="above"><direction-type><words>${esc(e.text)}</words></direction-type></direction>`)
         if (e.tech?.includes('letRing')) lines.push('<direction placement="above"><direction-type><words>let ring</words></direction-type></direction>')
         if (e.tech?.includes('palmMute')) lines.push('<direction placement="above"><direction-type><words>P.M.</words></direction-type></direction>')
+        const ties = { stop: tiedPitches(played[at - 1], e), start: tiedPitches(e, played[at + 1]) }
+        at++
         const stops = pendingStops
         pendingStops = []
-        lines.push(...eventXml(p, e, wholeRest, tab?.get(e.id), stops, (s) => pendingStops.push(s), pid(i), score.keyFifths))
+        lines.push(...eventXml(p, e, wholeRest, tab?.get(e.id), stops, (s) => pendingStops.push(s), pid(i), score.keyFifths, ties))
       }
       lines.push('</measure>')
     }
@@ -112,7 +120,14 @@ function bendXml(e: NoteEvent): string[] {
   return type === 'bend' || type === 'prebend' ? [first] : [first, bend(-up, '<release/>')]
 }
 
-function eventXml(p: Part, e: NoteEvent, wholeRest: boolean, tab: ({ string: number; fret: number } | null)[] | undefined, stops: string[], queueStop: (s: string) => void, pid: string, fifths: number): string[] {
+/** Pitches held from one event into the next. Other notes of a tied chord end there. */
+function tiedPitches(a?: NoteEvent, b?: NoteEvent): Set<number> {
+  if (!a?.tie || a.rest || !b || b.rest) return new Set()
+  const next = new Set(b.notes.map((n) => n.pitch))
+  return new Set(a.notes.map((n) => n.pitch).filter((x) => next.has(x)))
+}
+
+function eventXml(p: Part, e: NoteEvent, wholeRest: boolean, tab: ({ string: number; fret: number } | null)[] | undefined, stops: string[], queueStop: (s: string) => void, pid: string, fifths: number, ties: { stop: Set<number>; start: Set<number> }): string[] {
   const triplet = !durInfo(e.dur) ? tripletBase(e.dur) : null
   const info = durInfo(e.dur) ?? { base: triplet ?? e.dur, dotted: false }
   const type = wholeRest ? '' : `<type>${TYPE[info.base] ?? 'quarter'}</type>${info.dotted ? '<dot/>' : ''}${triplet ? '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>' : ''}`
@@ -135,7 +150,9 @@ function eventXml(p: Part, e: NoteEvent, wholeRest: boolean, tab: ({ string: num
     }
     const notations: string[] = []
     const technical: string[] = []
-    if (e.tie) notations.push('<tied type="start"/>')
+    // a note in the middle of a tie ends one and starts the next
+    const tied = (['stop', 'start'] as const).filter((t) => ties[t].has(n.pitch))
+    notations.push(...tied.map((t) => `<tied type="${t}"/>`))
     if (n.dead && p.kind !== 'drums') extra = '<notehead>x</notehead>'
     else if (n.ghost && !extra.includes('notehead')) extra += '<notehead parentheses="yes">normal</notehead>'
     const arts = (e.art ?? []).filter((a) => a !== 'fermata').map((a) => (a === 'marcato' ? '<strong-accent/>' : `<${a}/>`))
@@ -159,7 +176,7 @@ function eventXml(p: Part, e: NoteEvent, wholeRest: boolean, tab: ({ string: num
     if (technical.length) notations.push(`<technical>${technical.join('')}</technical>`)
     const notehead = extra.match(/<notehead.*<\/notehead>/)?.[0] ?? ''
     const instrument = extra.replace(notehead, '')
-    out.push(`<note>${chord}${pitchXml}<duration>${e.dur}</duration>${e.tie ? '<tie type="start"/>' : ''}${instrument}<voice>1</voice>${type}${notehead}${notations.length ? `<notations>${notations.join('')}</notations>` : ''}</note>`)
+    out.push(`<note>${chord}${pitchXml}<duration>${e.dur}</duration>${tied.map((t) => `<tie type="${t}"/>`).join('')}${instrument}<voice>1</voice>${type}${notehead}${notations.length ? `<notations>${notations.join('')}</notations>` : ''}</note>`)
   })
   return out
 }

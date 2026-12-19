@@ -6,7 +6,8 @@ import { player, type LiveNote } from '@/audio/player'
 import { midi } from '@/audio/midi'
 import { useProject } from '@/store/project'
 import { assignTab, tuningOf, positionsFor, type TabPos } from '@/music/tab'
-import { DRUM_PIECES, drumPiece, isFretted, measureTicks, midiName } from '@/music/theory'
+import { DRUM_PIECES, drumPiece, isFretted, midiName } from '@/music/theory'
+import { barMap } from '@/music/bars'
 import { cx } from '@/components/ui'
 import { CHORD_SHORTCUT } from './shortcuts'
 import { instrumentAccent } from '@/music/instrumentColor'
@@ -146,10 +147,11 @@ export function Keyboard({ part }: { part: Part | undefined }) {
 
 export function DrumGrid({ part, project }: { part: Part; project: Project }) {
   const st = useProject()
-  const mt = measureTicks(project.score.timeSig)
-  const step = PPQ / 4
-  const steps = Math.round(mt / step)
+  const bars = barMap(project.score)
   const mi = Math.min(st.cursor?.measure ?? 0, part.measures.length - 1)
+  const start = bars.startOf(mi), mt = bars.ticksAt(mi)
+  const step = PPQ / 4
+  const steps = Math.max(1, Math.round(mt / step))
   const m = part.measures[mi]
   const ref = useRef<HTMLDivElement>(null)
   const [playStep, setPlayStep] = useState(-1)
@@ -157,14 +159,14 @@ export function DrumGrid({ part, project }: { part: Part; project: Project }) {
     let raf = 0
     const f = () => {
       const t = player.getTick()
-      setPlayStep(player.state === 'playing' && Math.floor(t / mt) === mi ? Math.floor((t % mt) / step) : -1)
+      setPlayStep(player.state === 'playing' && t >= start && t < start + mt ? Math.floor((t - start) / step) : -1)
       raf = requestAnimationFrame(f)
     }
     raf = requestAnimationFrame(f)
     return () => cancelAnimationFrame(raf)
-  }, [mi, mt, step])
+  }, [start, mt, step])
   const has = (s: number, midi: number) => m.events.some((e) => !e.rest && Math.round(e.start / step) === s && e.notes.some((n) => drumPiece(n.pitch).midi === midi))
-  const beat = project.score.timeSig.den === 8 ? 2 : 4
+  const beat = bars.sigAt(mi).den === 8 ? 2 : 4
   const go = (d: number) => {
     const n = Math.max(0, mi + d)
     if (n >= part.measures.length) st.addMeasures(part.measures.length)

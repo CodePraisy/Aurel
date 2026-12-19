@@ -3,11 +3,14 @@ import { player } from '@/audio/player'
 import { midi } from '@/audio/midi'
 import { useProject } from '@/store/project'
 import { ContextMenuHost } from '@/components/menu'
+import { Toasts } from '@/components/Toasts'
+import { applySettings } from '@/lib/applySettings'
+import { dragging as ownDrag, isOwnFile, markDrag } from '@/lib/daw'
 import { SakuraScene } from '@/components/Sakura'
 import { NoteField } from '@/components/NoteField'
 import Sidebar from '@/components/Sidebar'
 import { openSession } from '@/store/sessions'
-import { RefreshCw, X, Check, AlertCircle, Info, FileAudio } from 'lucide-react'
+import { RefreshCw, X, Check, AlertCircle, FileAudio } from 'lucide-react'
 import { RECORDED } from '@shared/sounds'
 import { useApp } from '@/store/app'
 import { api } from '@/lib/api'
@@ -22,7 +25,7 @@ import { importScoreFile, isScoreFile } from '@/lib/importScore'
 import { installSpatialNav } from '@/lib/spatialNav'
 
 export default function App() {
-  const { route, go, settings, loadSettings, refreshLibrary, refreshEngine, toasts, jobs, importFile } = useApp()
+  const { route, go, settings, loadSettings, refreshLibrary, refreshEngine, jobs, importFile } = useApp()
   const [systemStill, setSystemStill] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   const still = !!settings?.reduceMotion || systemStill
   const [version] = useState(() => api.updates.version())
@@ -104,7 +107,7 @@ export default function App() {
     if (settings.setupDone) {
       // installed before the recorded guitar, bass and drums existed: fetch those once
       if (navigator.onLine) void api.sounds.status().then(async (all) => {
-        const missing = [...new Set(Object.values(RECORDED))].filter((id) => !all.find((p) => p.id === id)?.ready)
+        const missing = [...new Set([...Object.values(RECORDED), 'guitarTouch'])].filter((id) => !all.find((p) => p.id === id)?.ready)
         if (!missing.length) return
         const { jobId } = await api.sounds.download(missing)
         useApp.getState().track(jobId, 'Downloading the new guitar, bass and drum recordings')
@@ -115,14 +118,7 @@ export default function App() {
   }, [settings])
   useEffect(() => {
     if (!settings) return
-    player.configure({ sampleRate: settings.sampleRate, bufferSize: settings.bufferSize, sinkId: settings.outputDevice, volume: settings.masterVolume, fxDefaults: settings.fxDefaults, effectTails: settings.effectTails, customSounds: settings.customSounds, soundSwaps: settings.soundSwaps, vstInstruments: settings.vstInstruments })
-    document.documentElement.style.zoom = String(settings.uiScale || 1)
-  }, [settings])
-  useEffect(() => {
-    if (!settings) return
-    const r = document.documentElement
-    r.dataset.theme = settings.theme
-    r.dataset.accent = settings.theme === 'sakura' ? '' : settings.accent
+    applySettings(settings)
     ;(window as unknown as { __aurelSettings: typeof settings }).__aurelSettings = settings
   }, [settings])
   useEffect(() => {
@@ -150,10 +146,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', shortcut, true)
   }, [])
 
+  useEffect(() => api.exporter.onEvent((e) => { if (e.type === 'drag') markDrag(e.name) }), [])
   // drag & drop audio anywhere
   useEffect(() => {
     let depth = 0
-    const enter = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) { depth++; setDragging(true); e.preventDefault() } }
+    const enter = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files') && !ownDrag()) { depth++; setDragging(true); e.preventDefault() } }
     const leave = () => { depth = Math.max(0, depth - 1); if (!depth) setDragging(false) }
     const over = (e: DragEvent) => e.preventDefault()
     const drop = (e: DragEvent) => {
@@ -161,6 +158,7 @@ export default function App() {
       depth = 0
       setDragging(false)
       for (const f of Array.from(e.dataTransfer?.files ?? [])) {
+        if (isOwnFile(f.name)) continue
         if (isScoreFile(f.name)) { void f.arrayBuffer().then((data) => importScoreFile(f.name, data)); continue }
         const p = api.media.pathForFile(f)
         if (p) void importFile(p)
@@ -215,15 +213,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="fixed right-4 bottom-4 z-50 flex flex-col gap-2 items-end">
-        {toasts.map((t) => (
-          <div key={t.id} className="card shadow-xl pl-3 pr-2 py-2.5 flex items-center gap-2.5 max-w-[420px] animate-toast">
-            {t.kind === 'ok' ? <Check size={15} className="text-ok shrink-0" /> : t.kind === 'error' ? <AlertCircle size={15} className="text-bad shrink-0" /> : <Info size={15} className="text-accent shrink-0" />}
-            <span className="text-[13px]">{t.text}</span>
-            {t.action && <button className="btn-soft !h-7" onClick={t.action.run}>{t.action.label}</button>}
-          </div>
-        ))}
-      </div>
+      <Toasts />
 
       {dragging && (
         <div className="fixed inset-0 z-[60] bg-bg/70 backdrop-blur-sm flex items-center justify-center pointer-events-none">

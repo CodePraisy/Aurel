@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Part, Project, ViewMode } from '@shared/types'
 import { renderScore, playbackWaypoints, playbackX, xForTick, systemForMeasure, type ScoreLayout, type Colors } from '@/notation/render'
 import { STRING_GAP } from '@/notation/tab'
-import { measureTicks, isFretted, midiName } from '@/music/theory'
+import { isFretted, midiName } from '@/music/theory'
+import { barMap } from '@/music/bars'
 import { diatonicShift } from '@/music/score'
 import { PPQ } from '@shared/types'
 import { LYRIC_LINE, lyricTiming, lyricWidth, placeLyrics } from '@/music/lyrics'
@@ -12,10 +13,11 @@ import { useApp } from '@/store/app'
 import { player } from '@/audio/player'
 import { cx } from '@/components/ui'
 import { openContextMenu } from '@/components/menu'
+import { copyNotes, partUnit } from '@/lib/daw'
 import { ADDABLE } from '../Dialogs'
 import { partRemovalActions } from './PartsPanel'
 import { INSTRUMENTS } from '@/music/theory'
-import { Bookmark, Play, Repeat, Trash2, ArrowUp, ArrowDown, Copy, ClipboardPaste, ListPlus, ListX, Plus, SlidersHorizontal, Waves, ChevronsLeft } from 'lucide-react'
+import { Timer, Bookmark, Play, Repeat, Trash2, ArrowUp, ArrowDown, Copy, ClipboardPaste, ListPlus, ListX, Plus, SlidersHorizontal, Waves, ChevronsLeft } from 'lucide-react'
 
 function cssColor(name: string, alpha = 1): string {
   const v = getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim().split(/\s+/).join(',')
@@ -49,7 +51,7 @@ export function visibleParts(p: Project): Part[] {
   return part.group ? p.score.parts.filter((x) => x.group === part.group && drawn(x)) : [part]
 }
 
-export default function ScoreView({ project, loop, onEditArpeggio, onEditSection }: { project: Project; loop: { from: number; to: number } | null; onEditArpeggio: (partId: string, eventId: string) => void; onEditSection: (measure: number) => void }) {
+export default function ScoreView({ project, loop, onEditArpeggio, onEditSection, onEditMeter }: { project: Project; loop: { from: number; to: number } | null; onEditArpeggio: (partId: string, eventId: string) => void; onEditSection: (measure: number) => void; onEditMeter: (measure: number) => void }) {
   const host = useRef<HTMLDivElement>(null)
   const svgHost = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -66,7 +68,8 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
   const mode: ViewMode = project.view?.mode ?? 'both'
   const zoom = project.view?.zoom ?? 1
   const parts = useMemo(() => visibleParts(project), [project])
-  const mt = measureTicks(project.score.timeSig)
+  const { timeSig, timeSigChanges } = project.score
+  const bars = useMemo(() => barMap({ timeSig, timeSigChanges }), [timeSig, timeSigChanges])
 
   useEffect(() => {
     const el = host.current
@@ -81,7 +84,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
   latest.current = { score: project.score, parts }
   const notationKey = useMemo(() => {
     const sc = project.score
-    return JSON.stringify([sc.title, sc.composer, sc.tempo, sc.timeSig, sc.keyFifths, sc.chords, sc.sections, sc.tempoChanges,
+    return JSON.stringify([sc.title, sc.composer, sc.tempo, sc.timeSig, sc.timeSigChanges, sc.keyFifths, sc.chords, sc.sections, sc.tempoChanges,
       parts.map((p) => [p.id, p.name, p.kind, p.clef, p.group, p.tuning, p.capo, p.color, identity(p.measures)]),
       project.score.parts.find((p) => p.kind === 'singer')?.lyrics, project.audio?.offset, project.audio?.tempoLinked, project.audio?.referenceTempo])
   }, [project.score, parts])
@@ -93,11 +96,11 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
     const words = score.parts.find((p) => p.kind === 'singer')?.lyrics?.words ?? []
     const l = renderScore(svgHost.current, score, { parts: shown, mode, width: width - 48, zoom, colors: themeColors(), header: true, chords: showChords, strums: showStrums,
       systemFooter: (first, last, available) => {
-        const rowWords = words.filter((w) => timing.toTick(w.start) >= first * mt && timing.toTick(w.start) < (last + 1) * mt)
+        const rowWords = words.filter((w) => timing.toTick(w.start) >= bars.startOf(first) && timing.toTick(w.start) < bars.startOf(last + 1))
         if (!rowWords.length) return 0
         // estimate where the words fall (in proportion to their time) to know how many lines they need
-        const span = (last - first + 1) * mt
-        const lines = Math.max(...placeLyrics(rowWords.map((w) => ({ x: ((timing.toTick(w.start) - first * mt) / span) * available, width: lyricWidth(w.text) }))).map((p) => p.line)) + 1
+        const span = bars.startOf(last + 1) - bars.startOf(first)
+        const lines = Math.max(...placeLyrics(rowWords.map((w) => ({ x: ((timing.toTick(w.start) - bars.startOf(first)) / span) * available, width: lyricWidth(w.text) }))).map((p) => p.line)) + 1
         return lines * LYRIC_LINE + 18
       }
     })
@@ -121,7 +124,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
   const highlight = settings?.highlightNotes ?? true
   useEffect(() => {
     if (!layout) return
-    const waypoints = new Map(layout.systems.map((sys) => [sys, playbackWaypoints(sys, mt)]))
+    const waypoints = new Map(layout.systems.map((sys) => [sys, playbackWaypoints(sys, bars)]))
     let raf = 0
     let lastSys = -1
     let active = new Set<SVGElement>()
@@ -134,7 +137,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
         const tick = Math.min(player.getVisualTick(), player.endTick)
         if (tick < lastTick) lastSys = -1
         lastTick = tick
-        const mi = Math.min(Math.floor(tick / mt), (parts[0]?.measures.length ?? 1) - 1)
+        const mi = Math.min(bars.barAt(tick), (parts[0]?.measures.length ?? 1) - 1)
         const sys = systemForMeasure(layout, mi)
         if (sys && (player.playheadStarted || tick > 0)) {
           const x = playbackX(waypoints.get(sys)!, tick)
@@ -153,7 +156,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
             bar.style.height = `${(bottom - top) * zoom}px`
           } else bar.style.display = 'none'
           if (highlight && player.playheadStarted) {
-            const local = tick - mi * mt
+            const local = tick - bars.startOf(mi)
             for (const r of sys.rows) {
               const ev = r.events.find((e) => e.measure === mi && !e.rest && e.start <= local && e.start + e.dur > local)
               if (ev?.glyph) next.add(ev.glyph)
@@ -177,7 +180,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
     }
     raf = requestAnimationFrame(loopFn)
     return () => { cancelAnimationFrame(raf); for (const glyph of active) glyph.classList.remove('playing-note') }
-  }, [layout, mt, zoom, parts, cursorStyle, autoScroll, highlight])
+  }, [layout, bars, zoom, parts, cursorStyle, autoScroll, highlight])
 
   // keep the cursor visible while editing
   useEffect(() => {
@@ -230,7 +233,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
       const n = part?.tuning?.length ?? 6
       useProject.setState({ tabString: Math.max(1, Math.min(n, Math.round((h.y - h.row.y) / STRING_GAP) + 1)) })
     }
-    player.seek(h.m.index * mt + (h.ev?.start ?? 0))
+    player.seek(bars.startOf(h.m.index) + (h.ev?.start ?? 0))
   }
   const onContext = (e: React.MouseEvent) => {
     const h = hit(e)
@@ -248,7 +251,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
     const deleteMode = useApp.getState().settings?.deleteMode ?? 'rest'
     const r = useProject.getState().range ?? { from: mi, to: mi }
     openContextMenu(e, [
-      { label: 'Play from here', icon: <Play size={14} />, onClick: () => player.play(mi * mt + (h?.ev?.start ?? 0)) },
+      { label: 'Play from here', icon: <Play size={14} />, onClick: () => player.play(bars.startOf(mi) + (h?.ev?.start ?? 0)) },
       { label: `Loop bars ${r.from + 1}–${r.to + 1}`, icon: <Repeat size={14} />, onClick: () => player.setOptions({ loop: r, loopOn: true }) },
       { separator: true },
       ...(ev ? [
@@ -264,9 +267,11 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
         { separator: true }
       ] : []),
       { label: selectedNotes ? 'Copy selected notes' : 'Copy bars', icon: <Copy size={14} />, hint: 'Ctrl C', onClick: () => useProject.getState().copy() },
+      ...(part ? [{ label: `Copy ${r.from === r.to ? `bar ${r.from + 1}` : `bars ${r.from + 1}–${r.to + 1}`} for FL Studio / DAW`, icon: <Copy size={14} />, onClick: () => void copyNotes(project, partUnit(project.score, part.id), r) }] : []),
       { label: 'Paste', icon: <ClipboardPaste size={14} />, hint: 'Ctrl V', disabled: !useProject.getState().clipboard, onClick: () => useProject.getState().paste() },
       { label: 'Duplicate bars', hint: 'Ctrl D', onClick: () => useProject.getState().duplicate() },
       { label: project.score.sections?.some((s) => s.measure === mi) ? 'Edit section name…' : 'Name a section here…', icon: <Bookmark size={14} />, onClick: () => onEditSection(mi) },
+      { label: 'Change time signature here…', icon: <Timer size={14} />, onClick: () => onEditMeter(mi) },
       { label: 'Insert bar before', icon: <ListPlus size={14} />, onClick: () => useProject.getState().addMeasures(mi) },
       { label: 'Insert bar after', icon: <ListPlus size={14} />, onClick: () => useProject.getState().addMeasures(mi + 1) },
       { label: r.from === r.to ? 'Delete bar' : `Delete bars ${r.from + 1}–${r.to + 1}`, icon: <ListX size={14} />, danger: true, onClick: () => useProject.getState().removeMeasures() },
@@ -278,7 +283,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
   const onDouble = (e: React.MouseEvent) => {
     const h = hit(e)
     if (!h) return
-    player.play(h.m.index * mt + (h.ev?.start ?? 0))
+    player.play(bars.startOf(h.m.index) + (h.ev?.start ?? 0))
   }
 
   // ---- drag and drop: move a note in time (left/right) and pitch (up/down); Ctrl copies
@@ -294,6 +299,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
     const m = sys.measures.find((mm) => x >= mm.x && x < mm.x + mm.w) ?? (x < sys.measures[0].x ? sys.measures[0] : sys.measures[sys.measures.length - 1])
     // nearest sixteenth (or finer for short notes) by drawn position
     const grid = Math.max(PPQ / 8, Math.min(PPQ / 4, from.dur))
+    const mt = bars.ticksAt(m.index)
     let best = 0, bestD = Infinity
     for (let t = 0; t + Math.min(from.dur, grid) <= mt; t += grid) {
       const tx = xForTick(sys, m.index, t, mt)
@@ -356,7 +362,7 @@ export default function ScoreView({ project, loop, onEditArpeggio, onEditSection
       const rowsFor = sys?.rows.filter((r) => r.partId === cursor.partId) ?? []
       for (const row of rowsFor) {
         const ev = row.events.find((e) => e.id === sel && e.measure === cursor.measure) ?? row.events.find((e) => e.measure === cursor.measure && e.start === cursor.tick)
-        const x = ev ? ev.x : xForTick(sys!, cursor.measure, cursor.tick, mt)
+        const x = ev ? ev.x : xForTick(sys!, cursor.measure, cursor.tick, bars.ticksAt(cursor.measure))
         if (x === null) continue
         overlays.push(<div key={`cur${row.kind}`} className="absolute rounded-[5px] bg-accent/20 ring-1 ring-accent/70 pointer-events-none transition-all duration-75" style={{ left: (x - 5) * zoom, top: (row.y - 14) * zoom, width: 22 * zoom, height: (row.h + 28) * zoom }} />)
         const part = project.score.parts.find((p) => p.id === row.partId)

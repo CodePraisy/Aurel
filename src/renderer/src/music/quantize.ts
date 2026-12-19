@@ -1,6 +1,7 @@
 import type { EngineAnalysis, InstrumentKind, Measure, NoteEvent, Part, Score } from '@shared/types'
 import { PPQ } from '@shared/types'
 import { DRUM_PIECES, KEY_NAMES, MINOR_KEY_NAMES, measureTicks } from './theory'
+import { barMap, type BarMap } from './bars'
 import { defaultPart, emptyMeasure, normalizeMeasure, pianoParts, uid } from './score'
 import { DEFAULT_RHYTHM, beatFrame, quantizeOnGrid, tempoPlan, type GridOnset, type LineMode, type RhythmOptions } from './beatgrid'
 
@@ -64,10 +65,10 @@ function onsetExtras(on: GridOnset): Partial<NoteEvent> {
 }
 
 /** Turn grid onsets into measures, splitting across barlines with ties. */
-export function onsetsToMeasures(onsets: Onset[], ts: { num: number; den: number }, minMeasures = 1, drums = false): Measure[] {
-  const mt = measureTicks(ts)
+export function onsetsToMeasures(onsets: Onset[], meter: { num: number; den: number } | BarMap, minMeasures = 1, drums = false): Measure[] {
+  const bars = 'barAt' in meter ? meter : barMap({ timeSig: meter })
   const last = onsets.length ? onsets[onsets.length - 1] : null
-  const count = Math.max(minMeasures, last ? Math.ceil(Math.max(last.end, last.tick + 1) / mt) : 1)
+  const count = Math.max(minMeasures, last ? bars.barAt(Math.max(last.end, last.tick + 1) - 1) + 1 : 1)
   const raw: NoteEvent[][] = Array.from({ length: count }, () => [])
   onsets.forEach((on, i) => {
     const next = i + 1 < onsets.length ? onsets[i + 1].tick : Infinity
@@ -77,16 +78,16 @@ export function onsetsToMeasures(onsets: Onset[], ts: { num: number; den: number
     const notes = [...on.pitches.entries()].map(([pitch]) => ({ pitch }))
     const vel = Math.round(Math.max(...on.pitches.values()))
     while (t < end) {
-      const mi = Math.floor(t / mt)
+      const mi = bars.barAt(t)
       if (mi >= count) break
-      const barEnd = (mi + 1) * mt
+      const barStart = bars.startOf(mi), barEnd = bars.startOf(mi + 1)
       const segEnd = Math.min(end, barEnd)
-      raw[mi].push({ id: uid(), start: t - mi * mt, dur: segEnd - t, notes, velocity: Math.max(1, Math.min(127, vel)), tie: segEnd < end && !drums, ...(t === on.tick ? onsetExtras(on as GridOnset) : {}) })
+      raw[mi].push({ id: uid(), start: t - barStart, dur: segEnd - t, notes, velocity: Math.max(1, Math.min(127, vel)), tie: segEnd < end && !drums, ...(t === on.tick ? onsetExtras(on as GridOnset) : {}) })
       t = segEnd
       if (drums) break
     }
   })
-  return raw.map((events) => (events.length ? normalizeMeasure({ events }, mt) : emptyMeasure(mt)))
+  return raw.map((events, i) => (events.length ? normalizeMeasure({ events }, bars.ticksAt(i)) : emptyMeasure(bars.ticksAt(i))))
 }
 
 // ---------- key detection (Krumhansl-Schmuckler) ----------

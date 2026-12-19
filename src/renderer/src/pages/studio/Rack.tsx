@@ -18,6 +18,7 @@ export default function Rack() {
   const { jobs, track, toast, settings, updateSettings } = useApp()
   usePlayer()
   const [packs, setPacks] = useState<PackStatus[]>([])
+  const [previousAmp, setPreviousAmp] = useState<{ partId: string; sound: string }>()
   const [previewing, setPreviewing] = useState(false)
   const [pickingInstrument, setPickingInstrument] = useState(false)
   const part = project?.score.parts.find((p) => p.id === rackPart)
@@ -27,6 +28,13 @@ export default function Rack() {
   const close = () => useProject.setState({ rackPart: null })
   const sound = soundFor(part)
   const chain = fxFor(part)
+  // Preserve the part's own chain when switching to the direct pickup signal.
+  const route = player.route(part)
+  const direct = sound === 'guitarDI' || sound === 'bassDI'
+  const diId = direct ? sound : sound === 'bass' ? 'bassDI' : ['clean', 'drive', 'dist'].includes(sound) ? 'guitarDI' : null
+  const di = (route === 'synth' || route === 'capture') && part.kind !== 'singer' && SOUNDS.find((s) => s.id === diId)
+  const last = previousAmp?.partId === part.id ? previousAmp.sound : undefined
+  const diBack = sound === 'bassDI' ? 'bass' : last && last !== 'bass' ? last : part.kind === 'distorted-guitar' ? 'dist' : 'clean'
   const liveTrack = player.trackFor(part.id)
   const status = player.status(part.id)
   const failure = (slotId: string) => status?.failures.find((f) => f.slotId === slotId)
@@ -38,6 +46,7 @@ export default function Rack() {
   const setChain = (fx: FxSlot[]) => updatePart(part.id, { fx })
   const packStatus = (id: string) => packs.find((p) => p.id === (RECORDED[id] ?? id))
   const choose = (id: string) => {
+    if (!direct && id === diId) setPreviousAmp({ partId: part.id, sound })
     updatePart(part.id, { sound: id, vstInstrument: undefined })
     setTimeout(() => player.preview({ ...part, sound: id, vstInstrument: undefined } as Part, part.kind === 'drums' ? 38 : part.clef === 'bass' ? 40 : 64, 100, 1.2), 50)
   }
@@ -45,7 +54,7 @@ export default function Rack() {
 
   return (
     <Modal open onClose={close} width={780} title={<span>Sound & effects <span className="text-muted font-sans text-[14px] ml-1">· {part.name}</span></span>}>
-      <div className="grid grid-cols-[250px_1fr] gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-[250px_minmax(0,1fr)] gap-5">
         <div>
           {part.kind === "singer" && <p className="text-[12px] text-muted mb-3">This track plays the isolated singer recording. Its lyric timeline shows the recognized words.</p>}
           <div className="label mb-2">Instrument</div>
@@ -103,11 +112,19 @@ export default function Rack() {
             <div className="label">Effects chain</div>
             <span className="chip">{part.fx ? 'Custom for this piece' : 'Instrument default'}</span>
           </div>
+          {di && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-raised/40 px-2.5 py-1.5 mb-2 text-[12px]">
+            <span className="flex-1 text-muted leading-snug">{direct
+              ? 'The direct signal bypasses the built-in amp and cabinet.'
+              : 'Use DI to send the pickup signal to an amp plug-in.'}</span>
+            {direct
+              ? <button className="btn-ghost !h-7 !text-[12px] shrink-0" title={`Go back to ${SOUNDS.find((s) => s.id === diBack)?.label}`} onClick={() => choose(diBack)}>Use built-in amp</button>
+              : <button className="btn-soft !h-7 !text-[12px] shrink-0" title={`Switch to ${di.label}, without the built-in amp and cabinet`} onClick={() => choose(di.id)}>Use {di.label}</button>}
+          </div>}
           <div className="space-y-2 max-h-[440px] overflow-auto pr-1">
             <FxChainEditor key={part.id} chain={chain} onChange={setChain} track={liveTrack} waitForTrack={() => player.waitForPluginTrack(part.id)} failures={status?.failures} crashed={status?.crashed} onRetry={() => player.retry(part.id)} />
             {status && !status.error && <p className="text-[12px] text-faint">Plug-ins run live: changes are heard right away.{status.latency ? ` Their ${Math.round((status.latency / (player.ctx?.sampleRate ?? 48000)) * 1000)} ms delay is compensated.` : ''}</p>}
           </div>
-          <div className="flex justify-end gap-2 mt-3">
+          <div className="flex flex-wrap justify-end gap-2 mt-3">
             <button className="btn-ghost" disabled={!part.fx} title="Go back to the effects saved for this instrument" onClick={() => updatePart(part.id, { fx: undefined })}>Use instrument default</button>
             <button className="btn-ghost" disabled={!part.fx} title="Use this chain for every part with this instrument" onClick={() => void saveDefault()}>Save as instrument default</button>
             <button className="btn-soft" disabled={previewing} onClick={async () => {

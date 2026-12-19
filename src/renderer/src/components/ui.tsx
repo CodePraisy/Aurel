@@ -5,21 +5,28 @@ import { api } from '@/lib/api'
 
 export function cx(...c: (string | false | null | undefined)[]): string { return c.filter(Boolean).join(' ') }
 
-export function Modal({ open, onClose, title, children, width = 520, footer }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; width?: number; footer?: ReactNode }) {
+export function Modal({ open, onClose, title, children, width = 520, footer, actions, page }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; width?: number; footer?: ReactNode; actions?: ReactNode; /** Fill a window of its own instead of covering the app. */ page?: boolean }) {
   useEffect(() => {
-    if (!open) return
+    if (!open || page) return
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
-  }, [open, onClose])
+  }, [open, onClose, page])
   if (!open) return null
+  if (page) return (
+    <div className="h-full flex flex-col bg-bg">
+      <div className="flex items-center justify-between gap-3 px-5 pt-3 pb-3"><h2 className="font-display text-[19px] font-medium truncate">{title}</h2><div className="flex items-center gap-1 shrink-0">{actions}</div></div>
+      <div className="flex-1 min-h-0 px-5 pb-4 overflow-auto">{children}</div>
+      {footer && <div className="px-5 py-3 border-t border-line flex justify-end gap-2">{footer}</div>}
+    </div>
+  )
   // Rendered at the top of the page: inside a blurred or animated panel, "fixed" would only cover that panel.
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 backdrop-blur-[4px] animate-overlay" onMouseDown={onClose}>
       <div role="dialog" aria-modal="true" className="card shadow-2xl max-h-[88vh] max-w-[calc(100vw-32px)] flex flex-col animate-pop" style={{ width }} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 pt-4 pb-3">
           <h2 className="font-display text-[19px] font-medium">{title}</h2>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
+          <div className="flex items-center gap-1">{actions}<button className="icon-btn" onClick={onClose} aria-label="Close"><X size={16} /></button></div>
         </div>
         <div className="px-5 pb-4 overflow-auto">{children}</div>
         {footer && <div className="px-5 py-3 border-t border-line flex justify-end gap-2">{footer}</div>}
